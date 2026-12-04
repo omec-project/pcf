@@ -141,7 +141,7 @@ type UeSmPolicyData struct {
 	//
 	// The contents matter as much as the pointer. The poll loop compares a session's stored
 	// decision against a recomputed one with reflect.DeepEqual, which walks into SessRules,
-	// PccRules, QosDecs and TraffContDecs — and walks them furthest for a session whose policy did
+	// PccRules, QosDecs, TraffContDecs and ChgDecs — and walks them furthest for a session whose policy did
 	// *not* change, because the comparison only stops early where it finds a difference. So one
 	// slice's configuration edit reads every other session's maps to the end, while the
 	// application-function handlers write into those same maps. A Go map read concurrent with a
@@ -409,7 +409,7 @@ func (policy *UeSmPolicyData) SnapshotPolicyDecision() *models.SmPolicyDecision 
 // The poll loop computes a session's new decision, sends it, and only then records it. The SMF
 // round trip sits in between, so an application function can claim the session inside that window
 // and write its own PCC rules into the decision this would replace — and the slice-derived merge
-// swaps the rule and QoS maps wholesale, so those entries would go with them.
+// swaps the rule, QoS and charging maps wholesale, so those entries would go with them.
 //
 // Both questions have to be answered here, in this one critical section, and the pointer alone
 // cannot answer either of them. An application function claims a session by writing *into* the

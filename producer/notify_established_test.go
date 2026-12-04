@@ -217,6 +217,73 @@ func TestPolicyRuleChangeReachesAnEstablishedSession(t *testing.T) {
 	}
 }
 
+// A rating group edit on an otherwise unchanged rule must reach an established session. The PCC
+// rule references its charging data by an id that does not change with the rating group, so the
+// rules compare equal before and after, and only the charging data says anything changed.
+func TestARatingGroupEditReachesAnEstablishedSession(t *testing.T) {
+	original := getSlicePccPolicy
+	t.Cleanup(func() { getSlicePccPolicy = original })
+	ratingGroup := int32(10)
+	getSlicePccPolicy = func(models.Snssai) *polling.PccPolicy {
+		rule := models.NewPccRule(testPccRuleId1)
+		rule.SetRefQosData([]string{testQosId1})
+		rule.SetRefChgData([]string{"1"})
+		chg := models.NewChargingData("1")
+		chg.SetRatingGroup(ratingGroup)
+		return &polling.PccPolicy{
+			PccRules: map[string]*models.PccRule{testPccRuleId1: rule},
+			QosDecs:  map[string]*models.QosData{testQosId1: {QosId: testQosId1, Var5qi: new(int32(9))}},
+			ChgDecs:  map[string]*models.ChargingData{"1": chg},
+		}
+	}
+	smPolicy := establishedSession(t, nil, models.NewSmPolicyDecision())
+	if first := runFanOut(t, nil); len(first) != 1 {
+		t.Fatalf("first fan-out sent %d, want the session brought onto rating group 10", len(first))
+	}
+
+	ratingGroup = 11
+	sent := runFanOut(t, nil)
+
+	if len(sent) != 1 {
+		t.Fatalf("notifications sent = %d, want the established session told of the new rating group", len(sent))
+	}
+	if got := sent[0].SmPolicyDecision.GetChgDecs()["1"].GetRatingGroup(); got != 11 {
+		t.Errorf("notified rating group = %d, want 11", got)
+	}
+	if got := smPolicy.PolicyDecision.GetChgDecs()["1"].GetRatingGroup(); got != 11 {
+		t.Errorf("stored rating group = %d, want 11 once the SMF has been told", got)
+	}
+}
+
+// Charging data that did not change must not look changed. The stored decision went through the
+// same copy as the recomputed one, so an explicit false, a service id and a metering method all have
+// to come back from it equal, or every configuration edit would notify every session with charging.
+func TestUnchangedChargingDataSignalsNothing(t *testing.T) {
+	original := getSlicePccPolicy
+	t.Cleanup(func() { getSlicePccPolicy = original })
+	getSlicePccPolicy = func(models.Snssai) *polling.PccPolicy {
+		rule := models.NewPccRule(testPccRuleId1)
+		rule.SetRefChgData([]string{"1"})
+		chg := models.NewChargingData("1")
+		chg.SetRatingGroup(10)
+		chg.SetServiceId(1)
+		chg.SetOffline(false)
+		chg.SetMeteringMethod(models.METERINGMETHOD_VOLUME)
+		return &polling.PccPolicy{
+			PccRules: map[string]*models.PccRule{testPccRuleId1: rule},
+			ChgDecs:  map[string]*models.ChargingData{"1": chg},
+		}
+	}
+	establishedSession(t, nil, models.NewSmPolicyDecision())
+	if first := runFanOut(t, nil); len(first) != 1 {
+		t.Fatalf("first fan-out sent %d, want the initial difference to be seen", len(first))
+	}
+
+	if second := runFanOut(t, nil); len(second) != 0 {
+		t.Errorf("second fan-out sent %d, want nothing: the charging data did not change", len(second))
+	}
+}
+
 // A change that leaves a session's decision alone must signal nothing. The cost of a needless
 // notification is a radio reconfiguration, not this element's work.
 func TestUnchangedDecisionSignalsNothing(t *testing.T) {

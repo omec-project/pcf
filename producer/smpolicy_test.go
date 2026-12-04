@@ -460,3 +460,45 @@ func TestSessionRulesToUpdate(t *testing.T) {
 		})
 	}
 }
+
+// The decision carries the slice's charging data as copies: the SMF and the application function
+// paths write into a session's decision, and those writes must not reach the cached policy every
+// other session is built from.
+func TestTheDecisionCarriesCopiesOfTheChargingData(t *testing.T) {
+	chg := models.NewChargingData("1")
+	chg.SetRatingGroup(10)
+	chg.SetOnline(true)
+	rule := models.NewPccRule("1")
+	rule.SetRefChgData([]string{"1"})
+	policy := &polling.PccPolicy{
+		PccRules: map[string]*models.PccRule{testPccRuleId1: rule},
+		ChgDecs:  map[string]*models.ChargingData{"1": chg},
+	}
+
+	decision := initSmPolicyDecisionFromPccPolicy(policy)
+
+	got := decision.GetChgDecs()["1"]
+	if got == nil {
+		t.Fatalf("chgDecs = %v, want the rule's charging data", decision.GetChgDecs())
+		return
+	}
+	if got.GetRatingGroup() != 10 || !got.GetOnline() || got.HasOffline() {
+		t.Errorf("charging data = %+v, want rating group 10, online true and offline unset", got)
+	}
+	got.SetRatingGroup(99)
+	if chg.GetRatingGroup() != 10 {
+		t.Error("writing the session's charging data changed the cached policy")
+	}
+}
+
+func TestADecisionWithoutChargingDataCarriesNoChgDecs(t *testing.T) {
+	policy := &polling.PccPolicy{
+		PccRules: map[string]*models.PccRule{testPccRuleId1: models.NewPccRule("1")},
+	}
+
+	decision := initSmPolicyDecisionFromPccPolicy(policy)
+
+	if decision.HasChgDecs() {
+		t.Errorf("chgDecs = %v, want none", decision.GetChgDecs())
+	}
+}

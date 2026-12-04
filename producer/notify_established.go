@@ -144,7 +144,7 @@ func sortByPriority(pending []pendingNotification) {
 // recomputeChangedSessions rebuilds the slice-derived part of each established session's decision
 // against the new policy and returns the sessions whose decision moved.
 //
-// Only the four fields the slice policy contributes are replaced. Everything else in a stored
+// Only the five fields the slice policy contributes are replaced. Everything else in a stored
 // decision is per-session and cannot be rebuilt from configuration: SuppFeat was negotiated with
 // the SMF that created the session, PolicyCtrlReqTriggers tells that SMF what to report on, and
 // Online, Offline and the IP indices came from the subscriber's UDR record. Rebuilding a whole
@@ -189,7 +189,7 @@ func recomputeChangedSessions() []pendingNotification {
 			}
 
 			// A session an application function is managing is left alone. The AF installs its own
-			// PCC rules and QoS data into this same decision, and nothing in the data model records
+			// PCC rules, QoS data and charging data into this same decision, and nothing in the data model records
 			// which entries came from the AF and which from the slice policy — so replacing the
 			// slice-derived part would take the AF's rules with it, stranding the app-session that
 			// still references them and never crediting its GBR back. Reaching these sessions needs
@@ -226,8 +226,8 @@ func recomputeChangedSessions() []pendingNotification {
 			// can reach the webconsole, and a read lock held across that would stall every
 			// application-function request for this session behind a network call.
 			//
-			// DeepEqual walks the stored decision's SessRules, PccRules, QosDecs and
-			// TraffContDecs, and walks them *furthest* for a session whose policy did not change,
+			// DeepEqual walks the stored decision's SessRules, PccRules, QosDecs, TraffContDecs
+			// and ChgDecs, and walks them *furthest* for a session whose policy did not change,
 			// because it only stops early where it finds a difference. So one slice's
 			// configuration edit reads every other session's maps to the end while the AF
 			// handlers write into those same maps, and a Go map read concurrent with a map write
@@ -293,8 +293,12 @@ func mergeSliceDerived(stored, recomputed *models.SmPolicyDecision) models.SmPol
 	merged.PccRules = recomputed.PccRules
 	merged.QosDecs = recomputed.QosDecs
 	merged.TraffContDecs = recomputed.TraffContDecs
+	// The PCC rules reference their charging data by an id taken from the rule's position in the
+	// configuration, so an edit to a rule's charging data alone leaves the PCC rules as they were.
+	// Without this, such an edit would never reach an established session.
+	merged.SetChgDecs(recomputed.GetChgDecs())
 
-	// Only those four. Everything else is carried over from the stored decision by reference, so
+	// Only those five. Everything else is carried over from the stored decision by reference, so
 	// what this returns is not safe to publish as it stands — see the clone at the call site.
 	return merged
 }
@@ -382,7 +386,7 @@ func dispatchPaced(pending []pendingNotification) {
 		// Checked once more, after the send and not only before it. The round trip above takes
 		// milliseconds, and an application function that claims the session inside that window has
 		// already written its PCC rules into the decision this store would replace:
-		// mergeSliceDerived swaps the rule and QoS maps wholesale, so the AF's entries would go
+		// mergeSliceDerived swaps the rule, QoS and charging maps wholesale, so the AF's entries would go
 		// with them and its app-session would be left referencing rules the PCF no longer holds.
 		// Not storing costs a re-notification on the next policy change, which is the same price
 		// every other session that could not be reached pays.

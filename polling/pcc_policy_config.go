@@ -28,6 +28,9 @@ type PccPolicy struct {
 	PccRules      map[string]*models.PccRule
 	QosDecs       map[string]*models.QosData
 	TraffContDecs map[string]*models.TrafficControlData
+	// ChgDecs holds the charging data of the rules that carry some, keyed by charging id. It is nil
+	// when no rule of the slice has charging data, so a decision built from it carries none.
+	ChgDecs map[string]*models.ChargingData
 }
 
 // SnssaiKey is used to avoid using models.Snssai as map key directly due to pointer field issue
@@ -119,6 +122,13 @@ func makePccPolicy(idGenerator *idgenerator.IDGenerator, snssai models.Snssai, p
 		rule.SetFlowInfos(flowInfos)
 		rule.SetRefTcData(refTcData)
 		rule.SetRefQosData([]string{qos.GetQosId()})
+		if chg := makeChargingData(id, snssai, pccrule); chg != nil {
+			if pccPolicy.ChgDecs == nil {
+				pccPolicy.ChgDecs = make(map[string]*models.ChargingData)
+			}
+			pccPolicy.ChgDecs[chg.GetChgId()] = chg
+			rule.SetRefChgData([]string{chg.GetChgId()})
+		}
 		pccPolicy.PccRules[pccrule.GetRuleId()] = rule
 	}
 	return pccPolicy
@@ -207,6 +217,58 @@ func makeQosDesc(id int64, pccQos nfConfigApi.PccQos) models.QosData {
 	return *qos
 }
 
+// makeChargingData builds the charging data a PCC rule references, under the rule's own id as its
+// QoS data is, or returns nil when the rule has none or has some that cannot be served.
+//
+// A flag left unset stays absent. TS 29.512 Table 5.6.2.11-1 NOTE 1 gives the absence of both
+// flags its own meaning, that the PDU session's default charging method applies, so an unset flag
+// must not become false.
+//
+// Two cases are not served, and the rule is installed without charging data, so the SMF charges
+// its traffic as it charges traffic no rule names. WebConsole refuses both when a slice is posted;
+// the PCF checks them as well because it must never send them:
+//   - no rating group, or one that is not positive. The same table says ratingGroup "shall be
+//     included when the ChargingData policy decision is initially provisioned".
+//   - online and offline present with the same value, which NOTE 1 forbids.
+func makeChargingData(id int64, snssai models.Snssai, pccRule nfConfigApi.PccRule) *models.ChargingData {
+	cfg, ok := pccRule.GetChargingDataOk()
+	if !ok {
+		return nil
+	}
+	if cfg.GetRatingGroup() <= 0 {
+		logger.PollConfigLog.Warnf(
+			"PCC rule %q in slice %s has charging data without a positive rating group; the rule is installed without charging data",
+			pccRule.GetRuleId(), describeSnssai(snssai))
+		return nil
+	}
+	online, hasOnline := cfg.GetOnlineOk()
+	offline, hasOffline := cfg.GetOfflineOk()
+	if hasOnline && hasOffline && *online == *offline {
+		logger.PollConfigLog.Warnf(
+			"PCC rule %q in slice %s sets online and offline charging both to %t, which TS 29.512 forbids; the rule is installed without charging data",
+			pccRule.GetRuleId(), describeSnssai(snssai), *online)
+		return nil
+	}
+
+	chg := models.NewChargingData(strconv.FormatInt(id, 10))
+	chg.SetRatingGroup(cfg.GetRatingGroup())
+	if serviceID, ok := cfg.GetServiceIdOk(); ok {
+		chg.SetServiceId(*serviceID)
+	}
+	if hasOnline {
+		chg.SetOnline(*online)
+	}
+	if hasOffline {
+		chg.SetOffline(*offline)
+	}
+	// The two enums list the same four values of TS 29.512 MeteringMethod, and the configuration's
+	// decoder refuses any other.
+	if method, ok := cfg.GetMeteringMethodOk(); ok {
+		chg.SetMeteringMethod(models.MeteringMethod(*method))
+	}
+	return chg
+}
+
 func makeFlowInfosAndTrafficContDesc(idGenerator *idgenerator.IDGenerator, pccFlows []nfConfigApi.PccFlow) ([]models.FlowInformation, []models.TrafficControlData) {
 	parsedFlows := make([]models.FlowInformation, 0, len(pccFlows))
 	parsedTrafficControl := make([]models.TrafficControlData, 0, len(pccFlows))
@@ -272,6 +334,9 @@ func (p PccPolicy) String() string {
 		for i, refTc := range rule.RefTcData {
 			fmt.Fprintf(&builder, "    RefTcData[%v]: %s\n", i, refTc)
 		}
+		for i, refChg := range rule.GetRefChgData() {
+			fmt.Fprintf(&builder, "    RefChgData[%v]: %s\n", i, refChg)
+		}
 		for i, flow := range rule.FlowInfos {
 			fmt.Fprintf(&builder, "    FlowInfo[%v]: FlowDesc: %v, TrafficClass: %v, FlowDir: %v\n", i, flow.FlowDescription, flow.TosTrafficClass, flow.FlowDirection)
 		}
@@ -291,5 +356,21 @@ func (p PccPolicy) String() string {
 		fmt.Fprintf(&builder, "  TrafficDec[%v]: TcId: %v, FlowStatus: %v\n", name, tr.TcId, tr.FlowStatus)
 	}
 
+	builder.WriteString("ChargingDecs:\n")
+	for name, chg := range p.ChgDecs {
+		fmt.Fprintf(&builder, "  ChargingDec[%v]: ChgId: %v, RatingGroup: %v, ServiceId: %v, Online: %v, Offline: %v, MeteringMethod: %v\n",
+			name, chg.GetChgId(), chg.GetRatingGroup(), chg.GetServiceId(), formatOptionalBool(chg.GetOnlineOk()),
+			formatOptionalBool(chg.GetOfflineOk()), chg.GetMeteringMethod())
+	}
+
 	return builder.String()
+}
+
+// formatOptionalBool shows an unset flag as unset rather than as false, which is a different
+// charging decision.
+func formatOptionalBool(v *bool, ok bool) string {
+	if !ok {
+		return "unset"
+	}
+	return strconv.FormatBool(*v)
 }

@@ -560,3 +560,142 @@ func TestANonGbr5QIWithNoGuaranteedRateIsNotWarnedAbout(t *testing.T) {
 		t.Errorf("warnings = %d, want none when no guarantee is configured; all entries: %v", got, logs.All())
 	}
 }
+
+func ruleWithChargingData(ruleID string, chg *nfConfigApi.ChargingData) nfConfigApi.PccRule {
+	rule := nfConfigApi.PccRule{RuleId: ruleID, Precedence: 10, Qos: nonGbrRuleQos(9, "", "")}
+	if chg != nil {
+		rule.SetChargingData(*chg)
+	}
+	return rule
+}
+
+func buildPolicyForRules(rules ...nfConfigApi.PccRule) *PccPolicy {
+	return makePccPolicy(idgenerator.NewGenerator(1, math.MaxInt64), models.Snssai{Sst: 1, Sd: new("010203")}, rules)
+}
+
+// TS 29.512 Table 5.6.2.4-1 and 5.6.2.6-1: chgDecs holds the charging data keyed by chgId, and a
+// PCC rule names its own in refChgData.
+func TestARuleWithChargingDataReferencesItsChargingDecision(t *testing.T) {
+	chg := nfConfigApi.NewChargingData()
+	chg.SetRatingGroup(10)
+	chg.SetServiceId(1)
+	chg.SetOnline(true)
+	chg.SetOffline(false)
+	chg.SetMeteringMethod(nfConfigApi.METERINGMETHOD_DURATION_VOLUME)
+
+	policy := buildPolicyForRules(ruleWithChargingData(testPccRuleId1, chg))
+
+	rule := policy.PccRules[testPccRuleId1]
+	if rule == nil {
+		t.Fatal("no PCC rule was built")
+		return
+	}
+	if len(rule.GetRefChgData()) != 1 {
+		t.Fatalf("refChgData = %v, want one reference", rule.GetRefChgData())
+	}
+	got := policy.ChgDecs[rule.GetRefChgData()[0]]
+	if got == nil {
+		t.Fatalf("the rule references %q, which chgDecs %v does not hold", rule.GetRefChgData()[0], policy.ChgDecs)
+		return
+	}
+	want := models.NewChargingData(rule.GetRefChgData()[0])
+	want.SetRatingGroup(10)
+	want.SetServiceId(1)
+	want.SetOnline(true)
+	want.SetOffline(false)
+	want.SetMeteringMethod(models.METERINGMETHOD_DURATION_VOLUME)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("charging data = %+v, want %+v", got, want)
+	}
+}
+
+func TestARuleWithoutChargingDataReferencesNone(t *testing.T) {
+	policy := buildPolicyForRules(ruleWithChargingData(testPccRuleId1, nil))
+
+	if rule := policy.PccRules[testPccRuleId1]; rule == nil || rule.HasRefChgData() {
+		t.Errorf("rule = %+v, want it built with no charging reference", rule)
+	}
+	if policy.ChgDecs != nil {
+		t.Errorf("chgDecs = %v, want none", policy.ChgDecs)
+	}
+}
+
+// TS 29.512 Table 5.6.2.11-1 NOTE 1: with neither flag present the PDU session's default charging
+// method applies, so a flag the operator left unset must arrive unset, never as false; and a flag
+// set to false is a decision of its own and must arrive as false.
+func TestChargingAttributesLeftUnsetStayAbsent(t *testing.T) {
+	onlyRatingGroup := nfConfigApi.NewChargingData()
+	onlyRatingGroup.SetRatingGroup(10)
+	offlineFalse := nfConfigApi.NewChargingData()
+	offlineFalse.SetRatingGroup(20)
+	offlineFalse.SetOffline(false)
+
+	policy := buildPolicyForRules(
+		ruleWithChargingData("rule-a", onlyRatingGroup),
+		ruleWithChargingData("rule-b", offlineFalse),
+	)
+
+	a := policy.ChgDecs[policy.PccRules["rule-a"].GetRefChgData()[0]]
+	if a.GetRatingGroup() != 10 {
+		t.Errorf("rating group = %d, want 10", a.GetRatingGroup())
+	}
+	if a.HasOnline() || a.HasOffline() || a.HasServiceId() || a.HasMeteringMethod() {
+		t.Errorf("charging data = %+v, want only the rating group set", a)
+	}
+	b := policy.ChgDecs[policy.PccRules["rule-b"].GetRefChgData()[0]]
+	if offline, ok := b.GetOfflineOk(); !ok || *offline {
+		t.Errorf("offline = %v (set %t), want it set to false", offline, ok)
+	}
+	if b.HasOnline() {
+		t.Errorf("online = %t, want it unset", b.GetOnline())
+	}
+}
+
+// WebConsole refuses both when a slice is posted, so these reach the PCF only from configuration
+// stored before it did. The PCF still must not send them: the rule goes out without charging data
+// and the operator is told which rule in which slice.
+func TestChargingDataThatCannotBeServedIsLeftOut(t *testing.T) {
+	const noRatingGroup = "without a positive rating group"
+	tests := []struct {
+		name    string
+		chg     func(*nfConfigApi.ChargingData)
+		warning string
+	}{
+		{"no rating group", func(c *nfConfigApi.ChargingData) { c.SetOnline(true) }, noRatingGroup},
+		{"rating group 0", func(c *nfConfigApi.ChargingData) { c.SetRatingGroup(0) }, noRatingGroup},
+		{"negative rating group", func(c *nfConfigApi.ChargingData) { c.SetRatingGroup(-1) }, noRatingGroup},
+		{"both flags true", func(c *nfConfigApi.ChargingData) {
+			c.SetRatingGroup(10)
+			c.SetOnline(true)
+			c.SetOffline(true)
+		}, "both to true"},
+		{"both flags false", func(c *nfConfigApi.ChargingData) {
+			c.SetRatingGroup(10)
+			c.SetOnline(false)
+			c.SetOffline(false)
+		}, "both to false"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureWarnings(t)
+			chg := nfConfigApi.NewChargingData()
+			tc.chg(chg)
+
+			policy := buildPolicyForRules(ruleWithChargingData("rule9", chg))
+
+			if rule := policy.PccRules["rule9"]; rule == nil || rule.HasRefChgData() {
+				t.Errorf("rule = %+v, want it installed without a charging reference", rule)
+			}
+			if policy.ChgDecs != nil {
+				t.Errorf("chgDecs = %v, want none", policy.ChgDecs)
+			}
+			entries := logs.FilterMessageSnippet(tc.warning).All()
+			if len(entries) != 1 {
+				t.Fatalf("warnings mentioning %q = %d, want 1; all entries: %v", tc.warning, len(entries), logs.All())
+			}
+			if !strings.Contains(entries[0].Message, `"rule9" in slice SST 1 SD 010203`) {
+				t.Errorf("warning = %q, want it to name the rule and its slice", entries[0].Message)
+			}
+		})
+	}
+}

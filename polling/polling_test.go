@@ -577,3 +577,112 @@ func TestHandlePolledPolicyControl_ExpectPccConfigToBeUpdated(t *testing.T) {
 		})
 	}
 }
+
+// The PCF decodes the policy-control configuration the way it polls it. An unset charging flag
+// must arrive unset and a false one false (TS 29.512 Table 5.6.2.11-1 NOTE 1 gives the absence of
+// both its own meaning), and a field this PCF does not know, at any level, must not fail the poll:
+// a WebConsole newer than the PCF would otherwise stop it seeing any configuration at all.
+func TestThePollDecodesChargingDataAndIgnoresUnknownFields(t *testing.T) {
+	originalPccPolicies := pccPolicies
+	pccPolicies = make(map[SnssaiKey]*PccPolicy)
+	t.Cleanup(func() { pccPolicies = originalPccPolicies })
+	body := `[{
+		"plmnId": {"mcc": "001", "mnc": "01"},
+		"snssai": {"sst": 1, "sd": "010203"},
+		"dnns": ["internet"],
+		"fieldFromANewerWebconsole": {"any": "thing"},
+		"pccRules": [{
+			"ruleId": "rule1",
+			"precedence": 10,
+			"qos": {"fiveQi": 9, "arp": {"priorityLevel": 8, "preemptCap": "NOT_PREEMPT", "preemptVuln": "NOT_PREEMPTABLE"}},
+			"flows": [],
+			"ruleFieldFromANewerWebconsole": 1,
+			"chargingData": {"ratingGroup": 10, "offline": false, "chargingFieldFromANewerWebconsole": true}
+		}]
+	}]`
+
+	ch := startPoller(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", applicationJson)
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	})
+
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the configuration was not applied: the poll did not deliver it")
+	}
+	// The NF profile is delivered before the PCC policy is installed, in the same call.
+	snssai := models.Snssai{Sst: 1, Sd: new("010203")}
+	var policy *PccPolicy
+	for deadline := time.Now().Add(2 * time.Second); policy == nil && time.Now().Before(deadline); {
+		policy = GetSlicePccPolicy(snssai)
+		time.Sleep(2 * time.Millisecond)
+	}
+	if policy == nil {
+		t.Fatal("no PCC policy installed for the slice")
+		return
+	}
+	rule := policy.PccRules["rule1"]
+	if rule == nil || len(rule.GetRefChgData()) != 1 {
+		t.Fatalf("rule = %+v, want it to reference its charging data", rule)
+		return
+	}
+	chg := policy.ChgDecs[rule.GetRefChgData()[0]]
+	if chg.GetRatingGroup() != 10 {
+		t.Errorf("rating group = %d, want 10", chg.GetRatingGroup())
+	}
+	if offline, ok := chg.GetOfflineOk(); !ok || *offline {
+		t.Errorf("offline = %v (set %t), want it set to false", offline, ok)
+	}
+	if chg.HasOnline() {
+		t.Errorf("online = %t, want it unset", chg.GetOnline())
+	}
+}
+
+// An edit to a rule's charging data alone is a policy change: the cache is rebuilt and established
+// sessions are told, as for any other change to the rule.
+func TestAChargingOnlyEditRebuildsThePolicyAndTellsEstablishedSessions(t *testing.T) {
+	originalPccPolicies := pccPolicies
+	pccPolicies = make(map[SnssaiKey]*PccPolicy)
+	t.Cleanup(func() { pccPolicies = originalPccPolicies })
+	var notified atomic.Int32
+	originalHook := OnPolicyControlChanged
+	OnPolicyControlChanged = func() { notified.Add(1) }
+	t.Cleanup(func() { OnPolicyControlChanged = originalHook })
+
+	withRatingGroup := func(rg int32) []nfConfigApi.PolicyControl {
+		chg := nfConfigApi.NewChargingData()
+		chg.SetRatingGroup(rg)
+		rule := nfConfigApi.PccRule{RuleId: testRuleId1}
+		rule.SetChargingData(*chg)
+		return []nfConfigApi.PolicyControl{{
+			PlmnId:   nfConfigApi.PlmnId{Mcc: "001", Mnc: "01"},
+			Snssai:   nfConfigApi.Snssai{Sst: 1},
+			Dnns:     []string{testDnn1},
+			PccRules: []nfConfigApi.PccRule{rule},
+		}}
+	}
+	poller := nfConfigPoller{
+		currentPolicyControl: withRatingGroup(10),
+		nfProfileConfigChan:  make(chan consumer.NfProfileDynamicConfig, 1),
+	}
+
+	if err := poller.handlePolledPolicyControl(context.Background(), withRatingGroup(11)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	policy := GetSlicePccPolicy(models.Snssai{Sst: 1})
+	if policy == nil {
+		t.Fatal("the policy was not rebuilt")
+		return
+	}
+	chg := policy.ChgDecs[policy.PccRules[testRuleId1].GetRefChgData()[0]]
+	if chg.GetRatingGroup() != 11 {
+		t.Errorf("rating group = %d, want the edited 11", chg.GetRatingGroup())
+	}
+	if got := notified.Load(); got != 1 {
+		t.Errorf("established sessions told %d times, want once", got)
+	}
+}
