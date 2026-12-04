@@ -285,6 +285,19 @@ func initSmPolicyDecisionFromPccPolicy(pccPolicy *polling.PccPolicy) models.SmPo
 	decision.SetPccRules(pccRules)
 	decision.SetQosDecs(qosDecs)
 	decision.SetTraffContDecs(traffContDecs)
+	// Left unset when no rule has charging data, so a decision without any carries no chgDecs.
+	if len(pccPolicy.ChgDecs) > 0 {
+		chgDecs := make(map[string]*models.ChargingData, len(pccPolicy.ChgDecs))
+		for id, chg := range pccPolicy.ChgDecs {
+			var cp models.ChargingData
+			if err := util.DeepCopyViaJSON(*chg, &cp); err != nil {
+				logger.SMpolicyLog.Errorf("failed to copy charging data %s: %v", id, err)
+				continue
+			}
+			chgDecs[id] = &cp
+		}
+		decision.SetChgDecs(chgDecs)
+	}
 	return *decision
 }
 
