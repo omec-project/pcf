@@ -9,12 +9,14 @@ package producer
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,27 +139,38 @@ func transferUsageThresholdRmToUsageThreshold(usgThresRm *models.UsageThresholdR
 	return usgThres
 }
 
+// transferEvSubscRmToEvSubsc converts the events subscription of a media sub component of a modification. A sub
+// component need not have one, in which case there is nothing to convert: the AF's does not.
+func transferEvSubscRmToEvSubsc(evSubscRm *models.EventsSubscReqDataRm) *models.EventsSubscReqData {
+	if evSubscRm == nil {
+		return nil
+	}
+	qosMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMon.Get())
+	qosMonDatRate := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMonDatRate.Get())
+	pdvMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.PdvMon.Get())
+	congestMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.CongestMon.Get())
+	usgThres := transferUsageThresholdRmToUsageThreshold(evSubscRm.UsgThres.Get())
+	evSubsc := models.NewEventsSubscReqData(evSubscRm.GetEvents())
+	evSubsc.SetNotifUri(evSubscRm.GetNotifUri())
+	evSubsc.SetReqQosMonParams(evSubscRm.GetReqQosMonParams())
+	evSubsc.SetQosMon(*qosMon)
+	evSubsc.SetQosMonDatRate(*qosMonDatRate)
+	evSubsc.SetPdvReqMonParams(evSubscRm.GetPdvReqMonParams())
+	evSubsc.SetPdvMon(*pdvMon)
+	evSubsc.SetCongestMon(*congestMon)
+	evSubsc.SetReqAnis(evSubscRm.GetReqAnis())
+	evSubsc.SetUsgThres(*usgThres)
+	evSubsc.SetNotifCorreId(evSubscRm.GetNotifCorreId())
+	if window := evSubscRm.AvrgWndw.Get(); window != nil {
+		evSubsc.SetAvrgWndw(*window)
+	}
+	return evSubsc
+}
+
 func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.MediaComponent {
 	medSubComps := make(map[string]models.MediaSubComponent)
 	for id, medSubCompRm := range medCompRm.GetMedSubComps() {
-		evSubscRm := medSubCompRm.EvSubsc.Get()
-		qosMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMon.Get())
-		qosMonDatRate := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMonDatRate.Get())
-		pdvMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.PdvMon.Get())
-		congestMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.CongestMon.Get())
-		usgThres := transferUsageThresholdRmToUsageThreshold(evSubscRm.UsgThres.Get())
-		evSubsc := models.NewEventsSubscReqData(evSubscRm.GetEvents())
-		evSubsc.SetNotifUri(evSubscRm.GetNotifUri())
-		evSubsc.SetReqQosMonParams(evSubscRm.GetReqQosMonParams())
-		evSubsc.SetQosMon(*qosMon)
-		evSubsc.SetQosMonDatRate(*qosMonDatRate)
-		evSubsc.SetPdvReqMonParams(evSubscRm.GetPdvReqMonParams())
-		evSubsc.SetPdvMon(*pdvMon)
-		evSubsc.SetCongestMon(*congestMon)
-		evSubsc.SetReqAnis(evSubscRm.GetReqAnis())
-		evSubsc.SetUsgThres(*usgThres)
-		evSubsc.SetNotifCorreId(evSubscRm.GetNotifCorreId())
-		evSubsc.SetAvrgWndw(*evSubscRm.AvrgWndw.Get())
+		evSubsc := transferEvSubscRmToEvSubsc(medSubCompRm.EvSubsc.Get())
 		medSubComps[id] = models.MediaSubComponent{
 			AfSigProtocol:    medSubCompRm.AfSigProtocol,
 			EthfDescs:        medSubCompRm.GetEthfDescs(),
@@ -319,7 +332,9 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		var arp int32 = 1
 		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
 		logger.PolicyAuthorizationLog.Infof("processing %d MediaComponents", len(ascReqData.Get().GetMedComponents()))
-		for _, medComp := range ascReqData.Get().GetMedComponents() {
+		medComps := ascReqData.Get().GetMedComponents()
+		for _, medCompKey := range medCompKeysInOrder(medComps, func(c models.MediaComponent) int32 { return c.MedCompN }) {
+			medComp := medComps[medCompKey]
 			var pccRule *models.PccRule
 			var appID string
 			var routeReq *models.AfRoutingRequirement
@@ -335,7 +350,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 				logger.PolicyAuthorizationLog.Infof("handling Media Component [%d] with %d sub-components", medComp.GetMedCompN(), len(medComp.GetMedSubComps()))
 				var allFlowInfos []models.FlowInformation
 				var medSubCompsList []models.MediaSubComponent
-				for _, medSubComp := range medComp.GetMedSubComps() {
+				for _, medSubComp := range sortedMedSubComps(&medComp) {
 					logger.PolicyAuthorizationLog.Debugf("extracting FlowInfos for FNum [%d]", medSubComp.GetFNum())
 
 					if flowInfos, err := getFlowInfos(&medSubComp); err != nil {
@@ -707,14 +722,14 @@ func handleCombinedMediaSubComponents(
 		// For a GBR flow, update QoS according to MediaSubComponents
 		if pcfContext.IsStandardisedGbr5QI(var5qi) {
 			var anyUL, anyDL bool
+			active := make([]models.MediaSubComponent, 0, len(medSubComps))
 			for _, medSubComp := range medSubComps {
-				if medSubComp.GetFStatus() == models.FLOWSTATUS_REMOVED {
-					continue
+				if medSubComp.GetFStatus() != models.FLOWSTATUS_REMOVED {
+					active = append(active, medSubComp)
 				}
-				var ul, dl bool
-				qosData, ul, dl = updateQosInMedSubComp(&qosData, medComp, &medSubComp)
-				anyUL = anyUL || ul
-				anyDL = anyDL || dl
+			}
+			if len(active) > 0 {
+				qosData, anyUL, anyDL = updateQosInMedSubComps(&qosData, medComp, active)
 			}
 			if problemDetails := modifyRemainBitRate(smPolicy, &qosData, anyUL, anyDL); problemDetails != nil {
 				return nil, problemDetails
@@ -1057,7 +1072,14 @@ func ModAppSessionContextProcedure(appSessID string,
 
 	if ascUpdateData.HasMedComponents() {
 		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
-		for compN, medCompRm := range ascUpdateData.GetMedComponents() {
+		updatedMedComps := ascUpdateData.GetMedComponents()
+		for _, compN := range medCompKeysInOrder(updatedMedComps, func(c *models.MediaComponentRm) int32 {
+			if c == nil { // null in the patch: the component is only removed
+				return 0
+			}
+			return c.MedCompN
+		}) {
+			medCompRm := updatedMedComps[compN]
 			removeMediaComp(appSession, compN)
 			if reflect.ValueOf(medCompRm).IsZero() {
 				// media component is null => removal only, nothing to reinstall
@@ -1078,7 +1100,7 @@ func ModAppSessionContextProcedure(appSessID string,
 			if medComp.HasMedSubComps() {
 				var allFlowInfos []models.FlowInformation
 				var medSubCompsList []models.MediaSubComponent
-				for _, medSubComp := range medComp.GetMedSubComps() {
+				for _, medSubComp := range sortedMedSubComps(medComp) {
 					flowInfos, err := getFlowInfos(&medSubComp)
 					if err != nil {
 						problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
@@ -2007,8 +2029,81 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 	return updatedQosData, ulExist, dlExist
 }
 
-func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
-	subsComp *models.MediaSubComponent,
+// medCompKeysInOrder returns the keys of the media components in the order of their media component numbers
+// (medCompN), ties broken by key. Their map has no order, and the order decides which rule gets which id and
+// which precedence: the rules of an application session are installed in it, so that a call whose SDP lists
+// the audio before the video always gives the audio the higher priority.
+func medCompKeysInOrder[V any](comps map[string]V, medCompN func(V) int32) []string {
+	keys := make([]string, 0, len(comps))
+	for key := range comps {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(x, y string) int {
+		if c := cmp.Compare(medCompN(comps[x]), medCompN(comps[y])); c != 0 {
+			return c
+		}
+		return cmp.Compare(x, y)
+	})
+	return keys
+}
+
+// sortedMedSubComps returns the sub components of comp in the order of their flow numbers, ties broken by
+// key. Their map has no order, and the order decides which packet filter ids the flows get and, for the
+// rate sums, in which order the floating point values are added.
+func sortedMedSubComps(comp *models.MediaComponent) []models.MediaSubComponent {
+	subs := comp.GetMedSubComps()
+	keys := make([]string, 0, len(subs))
+	for key := range subs {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(x, y string) int {
+		if c := cmp.Compare(subs[x].FNum, subs[y].FNum); c != 0 {
+			return c
+		}
+		return cmp.Compare(x, y)
+	})
+	out := make([]models.MediaSubComponent, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, subs[key])
+	}
+	return out
+}
+
+// kbpsOrZero converts a bit rate string, and counts one that does not convert as no rate, after logging it.
+func kbpsOrZero(rate string) float64 {
+	if rate == "" {
+		return 0
+	}
+	kbps, err := pcfContext.ConvertBitRateToKbps(rate)
+	if err != nil {
+		logger.PolicyAuthorizationLog.Errorf("pcfContext ConvertBitRateToKbps error in updateQosInMedSubComps: %+v", err)
+		return 0
+	}
+	return kbps
+}
+
+// flowMaxBandwidth is the maximum bandwidth one flow of a sub component asks for, in Kbps: the one of the
+// sub component, else the one of the media component. For an RTCP flow the media component's is 5% of it, as
+// RTCP is a small part of its media.
+func flowMaxBandwidth(subLevel, compLevel string, rtcp bool) float64 {
+	if subLevel != "" {
+		return kbpsOrZero(subLevel)
+	}
+	if rtcp {
+		return 0.05 * kbpsOrZero(compLevel)
+	}
+	return kbpsOrZero(compLevel)
+}
+
+// updateQosInMedSubComps sets the rates of the QoS data of the rule that carries all the sub components of a
+// media component, from what they ask for.
+//
+// The maximum bit rate of the rule is the sum of the maximum bandwidths of its flows, so it has to be worked
+// out over every sub component and set once. Working it out one sub component at a time, each overwriting the
+// result of the one before, left the rule with the rate of whichever sub component came last, and the order of
+// the sub components is that of a map.
+func updateQosInMedSubComps(qosData *models.QosData, comp *models.MediaComponent,
+	subsComps []models.MediaSubComponent,
 ) (updatedQosData models.QosData, ulExist, dlExist bool) {
 	updatedQosData = *qosData
 	if comp.GetFStatus() == models.FLOWSTATUS_REMOVED {
@@ -2016,95 +2111,36 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 		updatedQosData.SetMaxbrUl("")
 		return updatedQosData, false, false
 	}
-	maxBwUl := 0.0
-	maxBwDl := 0.0
-	minBwUl := 0.0
-	minBwDl := 0.0
-	for _, flow := range subsComp.FDescs {
-		_, dir, err := flowDescFromN5toN7(flow)
-		if err != nil {
-			logger.PolicyAuthorizationLog.Errorf(
-				"flowDescFromN5toN7 error in updateQosInMedSubComp: %+v", err)
-		}
-		both := false
-		if dir == models.FLOWDIRECTIONRM_BIDIRECTIONAL {
-			both = true
-		}
-		if subsComp.GetFlowUsage() != models.FLOWUSAGE_RTCP {
-			// not RTCP
+
+	// by flow number, so that the sums are added in the same order every time
+	ordered := slices.Clone(subsComps)
+	slices.SortStableFunc(ordered, func(x, y models.MediaSubComponent) int {
+		return cmp.Compare(x.FNum, y.FNum)
+	})
+
+	var maxBwUl, maxBwDl, minBwUl, minBwDl float64
+	for i := range ordered {
+		subsComp := &ordered[i]
+		rtcp := subsComp.GetFlowUsage() == models.FLOWUSAGE_RTCP
+		for _, flow := range subsComp.FDescs {
+			_, dir, err := flowDescFromN5toN7(flow)
+			if err != nil {
+				logger.PolicyAuthorizationLog.Errorf(
+					"flowDescFromN5toN7 error in updateQosInMedSubComps: %+v", err)
+			}
+			both := dir == models.FLOWDIRECTIONRM_BIDIRECTIONAL
 			if both || dir == models.FLOWDIRECTIONRM_UPLINK {
 				ulExist = true
-				if comp.GetMarBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwUl += bwUl
-				}
-				if comp.GetMirBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					minBwUl += bwUl
+				maxBwUl += flowMaxBandwidth(subsComp.GetMarBwUl(), comp.GetMarBwUl(), rtcp)
+				if !rtcp {
+					minBwUl += kbpsOrZero(comp.GetMirBwUl())
 				}
 			}
 			if both || dir == models.FLOWDIRECTIONRM_DOWNLINK {
 				dlExist = true
-				if comp.GetMarBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwDl += bwDl
-				}
-				if comp.GetMirBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					minBwDl += bwDl
-				}
-			}
-		} else {
-			if both || dir == models.FLOWDIRECTIONRM_UPLINK {
-				ulExist = true
-				if subsComp.GetMarBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwUl += bwUl
-				} else if comp.GetMarBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwUl += (0.05 * bwUl)
-				}
-			}
-			if both || dir == models.FLOWDIRECTIONRM_DOWNLINK {
-				dlExist = true
-				if subsComp.GetMarBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwDl += bwDl
-				} else if comp.GetMarBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwDl += (0.05 * bwDl)
+				maxBwDl += flowMaxBandwidth(subsComp.GetMarBwDl(), comp.GetMarBwDl(), rtcp)
+				if !rtcp {
+					minBwDl += kbpsOrZero(comp.GetMirBwDl())
 				}
 			}
 		}
@@ -2122,12 +2158,11 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 	} else {
 		updatedQosData.SetMaxbrUl(pcfContext.ConvertBitRateToString(maxBwUl))
 	}
-	// if gbr == 0 then assign gbr = mbr
-	// update Downlink GBR
+	// A GBR that is not set takes the value of the MBR, when the rate is taken from the budget
+	// (DebitForAuthorizedQos).
 	if minBwDl != 0.0 {
 		updatedQosData.SetGbrDl(pcfContext.ConvertBitRateToString(minBwDl))
 	}
-	// update Uplink GBR
 	if minBwUl != 0.0 {
 		updatedQosData.SetGbrUl(pcfContext.ConvertBitRateToString(minBwUl))
 	}
