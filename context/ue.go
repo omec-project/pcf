@@ -6,6 +6,7 @@
 package context
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -152,7 +153,7 @@ type UeSmPolicyData struct {
 	//
 	//   - RemovePccRule, ArrangeExistEventSubscription and the GBR budget's operations --
 	//     IncreaseRemainGBR, DecreaseRemainGBR, ReplaceGbrDebit, DebitForAuthorizedQos and
-	//     RemainingGbrKbps -- do NOT take PolicyMu; their callers hold it. All of them are reached
+	//     RemainingGbrKbps -- and SnapshotForRollback do NOT take PolicyMu; their callers hold it. All of them are reached
 	//     from inside a handler's locked region, and a sync.RWMutex is not reentrant, so acquiring
 	//     it there would wedge the session for good.
 	//   - SnapshotPolicyDecision, PolicyDecisionPointer, StorePolicyDecisionIfUntouched and
@@ -456,6 +457,16 @@ func (policy *UeSmPolicyData) PolicyDecisionPointer() *models.SmPolicyDecision {
 
 // Remove Pcc rule which PccRuleId in the policy
 //
+// A decision the rule refers to -- QoS, condition, charging, traffic control or usage monitoring data -- goes
+// with it only if no other rule of the policy refers to it as well: sponsored connectivity gives the rules of
+// every media of an application session the same charging and usage monitoring data, which the media that
+// stay still need. QoS data gives back its guaranteed rate only when it goes.
+//
+// When deletedSmPolicyDec is given, what the removal takes out of the decision is recorded in it as the SMF is
+// to be told of it: a NULL entry under the identifier of the PCC rule and of each decision that goes with it
+// (TS 29.512, clause 4.2.6.2.1). A notification of the decision is incremental, so the SMF keeps whatever it
+// is not told to remove.
+//
 // The caller holds PolicyMu and this does not take it: a handler's locked region reaches here, and
 // a sync.RWMutex is not reentrant. See the PolicyMu field's comment.
 func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec *models.SmPolicyDecision) error {
@@ -463,96 +474,120 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 	if decision == nil {
 		return fmt.Errorf("can not find the Policy Decision")
 	}
-	if rule, exist := decision.PccRules[pccRuleId]; exist {
-		if deletedSmPolicyDec != nil {
-			if deletedSmPolicyDec.PccRules == nil {
-				deletedSmPolicyDec.PccRules = make(map[string]*models.PccRule)
+	rule, exist := decision.GetPccRules()[pccRuleId]
+	if !exist {
+		return fmt.Errorf("can not find the pccRuleId[%s] in Session[%d]", pccRuleId, policy.PolicyContext.GetPduSessionId())
+	}
+	// Out of the decision first, so that what it refers to is counted only among the rules that stay.
+	delete(decision.PccRules, pccRuleId)
+	deleted := deletedSmPolicyDec != nil
+	if deleted {
+		if deletedSmPolicyDec.PccRules == nil {
+			deletedSmPolicyDec.PccRules = make(map[string]*models.PccRule)
+		}
+		deletedSmPolicyDec.PccRules[pccRuleId] = nil
+	}
+	for _, info := range rule.GetFlowInfos() {
+		delete(policy.PackFiltMapToPccRuleId, info.GetPackFiltId())
+	}
+	for _, id := range rule.GetRefQosData() {
+		if !decision.HasQosDecs() {
+			break
+		}
+		if referencedByARule(decision, id, (*models.PccRule).GetRefQosData) {
+			continue
+		}
+		policy.IncreaseRemainGBR(id)
+		delete(decision.GetQosDecs(), id)
+		if len(decision.GetQosDecs()) == 0 {
+			decision.QosDecs = nil
+		}
+		if deleted {
+			if !deletedSmPolicyDec.HasQosDecs() {
+				deletedSmPolicyDec.SetQosDecs(make(map[string]*models.QosData))
 			}
-			deletedSmPolicyDec.PccRules[pccRuleId] = models.NewPccRuleWithDefaults()
+			deletedSmPolicyDec.GetQosDecs()[id] = nil
 		}
-		for _, info := range rule.FlowInfos {
-			delete(policy.PackFiltMapToPccRuleId, info.GetPackFiltId())
+	}
+	if id := rule.GetRefCondData(); id != "" && decision.Conds != nil &&
+		!referencedByARule(decision, id, func(r *models.PccRule) []string { return []string{r.GetRefCondData()} }) {
+		delete(decision.Conds, id)
+		if len(decision.Conds) == 0 {
+			decision.Conds = nil
 		}
-		for _, id := range rule.RefQosData {
-			if decision.QosDecs != nil {
-				policy.IncreaseRemainGBR(id)
-				delete(decision.GetQosDecs(), id)
-				if len(decision.GetQosDecs()) == 0 {
-					decision.QosDecs = nil
-				}
-			} else {
-				break
+		if deleted {
+			if deletedSmPolicyDec.Conds == nil {
+				deletedSmPolicyDec.Conds = make(map[string]*models.ConditionData)
 			}
+			deletedSmPolicyDec.Conds[id] = nil
 		}
-		if rule.GetRefCondData() != "" {
-			if decision.Conds != nil {
-				delete(decision.Conds, rule.GetRefCondData())
-				if len(decision.Conds) == 0 {
-					decision.Conds = nil
-				}
-				if deletedSmPolicyDec != nil {
-					if deletedSmPolicyDec.Conds == nil {
-						deletedSmPolicyDec.Conds = make(map[string]*models.ConditionData)
-					}
-					deletedSmPolicyDec.Conds[rule.GetRefCondData()] = models.NewConditionDataWithDefaults()
-				}
+	}
+	for _, id := range rule.GetRefChgData() {
+		if decision.ChgDecs == nil {
+			break
+		}
+		if referencedByARule(decision, id, (*models.PccRule).GetRefChgData) {
+			continue
+		}
+		delete(decision.ChgDecs, id)
+		if len(decision.ChgDecs) == 0 {
+			decision.ChgDecs = nil
+		}
+		if deleted {
+			if deletedSmPolicyDec.ChgDecs == nil {
+				deletedSmPolicyDec.ChgDecs = make(map[string]*models.ChargingData)
 			}
+			deletedSmPolicyDec.ChgDecs[id] = nil
 		}
-		for _, id := range rule.RefChgData {
-			if decision.ChgDecs != nil {
-				delete(decision.ChgDecs, id)
-				if len(decision.ChgDecs) == 0 {
-					decision.ChgDecs = nil
-				}
-				if deletedSmPolicyDec != nil {
-					if deletedSmPolicyDec.ChgDecs == nil {
-						deletedSmPolicyDec.ChgDecs = make(map[string]*models.ChargingData)
-					}
-					deletedSmPolicyDec.ChgDecs[id] = models.NewChargingDataWithDefaults()
-				}
-			} else {
-				break
+	}
+	for _, id := range rule.GetRefTcData() {
+		if !decision.HasTraffContDecs() {
+			break
+		}
+		if referencedByARule(decision, id, (*models.PccRule).GetRefTcData) {
+			continue
+		}
+		delete(decision.GetTraffContDecs(), id)
+		if len(decision.GetTraffContDecs()) == 0 {
+			decision.TraffContDecs = nil
+		}
+		if deleted {
+			if !deletedSmPolicyDec.HasTraffContDecs() {
+				deletedSmPolicyDec.SetTraffContDecs(make(map[string]*models.TrafficControlData))
 			}
+			deletedSmPolicyDec.GetTraffContDecs()[id] = nil
 		}
-		for _, id := range rule.RefTcData {
-			if decision.TraffContDecs != nil {
-				delete(decision.GetTraffContDecs(), id)
-				if len(decision.GetTraffContDecs()) == 0 {
-					decision.TraffContDecs = nil
-				}
-				if deletedSmPolicyDec != nil {
-					if deletedSmPolicyDec.TraffContDecs == nil {
-						m := make(map[string]*models.TrafficControlData)
-						deletedSmPolicyDec.TraffContDecs = &m
-					}
-					traffContDecs := *deletedSmPolicyDec.TraffContDecs
-					traffContDecs[id] = models.NewTrafficControlDataWithDefaults()
-				}
-			} else {
-				break
+	}
+	for _, id := range rule.GetRefUmData() {
+		if decision.UmDecs == nil {
+			break
+		}
+		if referencedByARule(decision, id, (*models.PccRule).GetRefUmData) {
+			continue
+		}
+		delete(decision.UmDecs, id)
+		if len(decision.UmDecs) == 0 {
+			decision.UmDecs = nil
+		}
+		if deleted {
+			if deletedSmPolicyDec.UmDecs == nil {
+				deletedSmPolicyDec.UmDecs = make(map[string]*models.UsageMonitoringData)
 			}
+			deletedSmPolicyDec.UmDecs[id] = nil
 		}
-		for _, id := range rule.RefUmData {
-			if decision.UmDecs != nil {
-				delete(decision.UmDecs, id)
-				if len(decision.UmDecs) == 0 {
-					decision.UmDecs = nil
-				}
-				if deletedSmPolicyDec != nil {
-					if deletedSmPolicyDec.UmDecs == nil {
-						deletedSmPolicyDec.UmDecs = make(map[string]*models.UsageMonitoringData)
-					}
-					deletedSmPolicyDec.UmDecs[id] = models.NewUsageMonitoringDataWithDefaults()
-				}
-			} else {
-				break
-			}
-		}
-		delete(decision.PccRules, pccRuleId)
-	} else {
-		return fmt.Errorf("can not find the pccRuleId[%s] in Session[%d]", pccRuleId, policy.PolicyContext.PduSessionId)
 	}
 	return nil
+}
+
+// referencedByARule tells whether a rule of the decision refers to the decision id, by the references refs
+// gives of a rule.
+func referencedByARule(decision *models.SmPolicyDecision, id string, refs func(*models.PccRule) []string) bool {
+	for _, rule := range decision.GetPccRules() {
+		if rule != nil && slices.Contains(refs(rule), id) {
+			return true
+		}
+	}
+	return false
 }
 
 // AddAppSession records that an application function now manages this session.
@@ -816,6 +851,75 @@ func (policy *UeSmPolicyData) DebitForAuthorizedQos(qosData *models.QosData, ulE
 	return nil
 }
 
+// SharedGuarantee is what the holders of a PCC rule that several media share ask to be guaranteed in one
+// direction. Explicit is the largest guaranteed rate any of them asks for, in Kbps, which is granted in full or
+// refused. Implicit is the largest maximum rate any asks for without asking for a guaranteed rate, which
+// DebitForAuthorizedQos guarantees as far as the budget goes: so it is here, but never below Explicit.
+type SharedGuarantee struct {
+	Asked    bool
+	Explicit float64
+	Implicit float64
+}
+
+// ReauthorizeSharedQos sets the guaranteed rates of qosData, the QoS data of a rule several media share, to
+// what its holders ask (see SharedGuarantee), and replaces what the QoS data id holds of the aggregate budget
+// with them: the previous debit is given back first, so a rule whose rates change is charged for the new rates
+// once rather than for both. If they cannot be granted, the budget and the ledger are left as they were and
+// qosData is not to be stored. The caller holds PolicyMu.
+func (policy *UeSmPolicyData) ReauthorizeSharedQos(qosData *models.QosData, ul, dl SharedGuarantee) error {
+	restore := policy.snapshotRemainGbr()
+	prior, hadPrior := policy.takeGbrDebit(qosData.GetQosId())
+	IncreaseRamainBitRate(policy.RemainGbrUL, prior.ul)
+	IncreaseRamainBitRate(policy.RemainGbrDL, prior.dl)
+	grantedUl, errUl := grantGuarantee(policy.RemainGbrUL, ul)
+	grantedDl, errDl := grantGuarantee(policy.RemainGbrDL, dl)
+	if err := errors.Join(errUl, errDl); err != nil {
+		restore()
+		if hadPrior {
+			policy.recordGbrDebit(qosData.GetQosId(), prior.ul, prior.dl)
+		}
+		return err
+	}
+	var ulDebit, dlDebit *string
+	qosData.UnsetGbrUl()
+	qosData.UnsetGbrDl()
+	if ul.Asked {
+		rate := ConvertBitRateToString(grantedUl)
+		qosData.SetGbrUl(rate)
+		ulDebit = &rate
+	}
+	if dl.Asked {
+		rate := ConvertBitRateToString(grantedDl)
+		qosData.SetGbrDl(rate)
+		dlDebit = &rate
+	}
+	policy.mergeGbrDebit(qosData.GetQosId(), ulDebit, dlDebit)
+	return nil
+}
+
+// grantGuarantee takes from remain, the budget of one direction (nil when there is none), what g asks to be
+// guaranteed, and returns what it took.
+func grantGuarantee(remain *float64, g SharedGuarantee) (float64, error) {
+	if !g.Asked {
+		return 0, nil
+	}
+	want := max(g.Explicit, g.Implicit)
+	switch {
+	case remain == nil:
+		return want, nil
+	case want <= *remain:
+		*remain -= want
+		return want, nil
+	case g.Implicit > g.Explicit && *remain >= g.Explicit:
+		// an implicit guarantee is cut down to what is left, as DebitForAuthorizedQos cuts it
+		granted := *remain
+		*remain = 0
+		return granted, nil
+	default:
+		return 0, fmt.Errorf("request BitRate exceed Dnn Aggregate BitRate of UE")
+	}
+}
+
 // snapshotRemainGbr returns a function that puts both directions of the aggregate budget back
 // to what they are now, for a debit that fails part-way. Restoring the values is exact, where
 // crediting back the rate taken would go through its string form again: the rest of a budget taken
@@ -838,6 +942,38 @@ func (policy *UeSmPolicyData) snapshotRemainGbr() (restore func()) {
 		if dl != nil {
 			*policy.RemainGbrDL = *dl
 		}
+	}
+}
+
+// SnapshotForRollback returns a function that puts the session's policy state back to what it is now:
+// the policy decision, the packet filter map, the aggregate budget with its debit ledger, and the
+// identifier generators. It is for a request that changes several of them and has to leave none changed
+// when it is refused part-way, such as an application session PATCH whose second media component does
+// not fit the budget after its first was already replaced.
+//
+// The decision is restored into the struct the session already holds, so that whoever holds the pointer
+// sees the restored decision, and its containers are cloned as CloneSmPolicyDecisionContainers clones them,
+// which is as deep as the handlers write. The caller holds PolicyMu across the snapshot and the restore;
+// see PolicyMu.
+func (policy *UeSmPolicyData) SnapshotForRollback() (restore func()) {
+	var decision *models.SmPolicyDecision
+	if policy.PolicyDecision != nil {
+		cloned := CloneSmPolicyDecisionContainers(*policy.PolicyDecision)
+		decision = &cloned
+	}
+	packFilts := maps.Clone(policy.PackFiltMapToPccRuleId)
+	debits := maps.Clone(policy.gbrDebits)
+	restoreGbr := policy.snapshotRemainGbr()
+	packFiltGen, pccRuleGen, chargingGen := policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator
+	return func() {
+		if decision != nil && policy.PolicyDecision != nil {
+			// a clone again, so that the restore function can be used more than once
+			*policy.PolicyDecision = CloneSmPolicyDecisionContainers(*decision)
+		}
+		policy.PackFiltMapToPccRuleId = maps.Clone(packFilts)
+		policy.gbrDebits = maps.Clone(debits)
+		restoreGbr()
+		policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator = packFiltGen, pccRuleGen, chargingGen
 	}
 }
 

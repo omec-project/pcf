@@ -13,6 +13,9 @@ import (
 // testQosID is the QoS data id the fixtures here hold their one rule under.
 const testQosID = "qos-1"
 
+// testPccRuleID is the id of that rule.
+const testPccRuleID = "rule-1"
+
 // The test this replaces was 5QI <= 4, which is not the 3GPP definition.
 func TestIsStandardisedGbr5QI(t *testing.T) {
 	gbr := []int32{1, 2, 3, 4, 65, 66, 67, 71, 72, 73, 74, 75, 76}
@@ -101,7 +104,7 @@ func TestRemovePccRuleRestoresBudgetForGbr5QIAboveFour(t *testing.T) {
 	remainDl -= 2048
 	recordFixtureDebit(policy)
 
-	if err := policy.RemovePccRule("rule-1", nil); err != nil {
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil {
 		t.Fatalf("RemovePccRule: %v", err)
 	}
 	if remainUl != 4096 || remainDl != 8192 {
@@ -116,7 +119,7 @@ func TestRemovePccRuleLeavesBudgetAloneForNonGbr5QI(t *testing.T) {
 	remainUl, remainDl := 4096.0, 8192.0
 	policy := newPolicyHoldingGbrRule(9, "1 Mbps", "2 Mbps", &remainUl, &remainDl)
 
-	if err := policy.RemovePccRule("rule-1", nil); err != nil {
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil {
 		t.Fatalf("RemovePccRule: %v", err)
 	}
 	if remainUl != 4096 || remainDl != 8192 {
@@ -142,7 +145,7 @@ func TestDecreaseThenRemoveLeavesAggregateUnchanged(t *testing.T) {
 		t.Fatalf("budget was not debited, so the test cannot show it being credited back")
 	}
 
-	if err := policy.RemovePccRule("rule-1", nil); err != nil {
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil {
 		t.Fatalf("RemovePccRule: %v", err)
 	}
 	if remainUl != 4096 || remainDl != 8192 {
@@ -173,11 +176,11 @@ func newPolicyHoldingGbrRule(var5qi int32, gbrUl, gbrDl string, remainUl, remain
 	qos.SetGbrUl(gbrUl)
 	qos.SetGbrDl(gbrDl)
 
-	rule := models.NewPccRule("rule-1")
+	rule := models.NewPccRule(testPccRuleID)
 	rule.SetRefQosData([]string{testQosID})
 
 	decision := models.NewSmPolicyDecision()
-	decision.SetPccRules(map[string]*models.PccRule{"rule-1": rule})
+	decision.SetPccRules(map[string]*models.PccRule{testPccRuleID: rule})
 	decision.SetQosDecs(map[string]*models.QosData{testQosID: qos})
 
 	return &UeSmPolicyData{
@@ -201,7 +204,7 @@ func TestRemovePccRuleCreditsNothingForARuleThatWasNeverDebited(t *testing.T) {
 	policy := newPolicyHoldingGbrRule(66, "1 Mbps", "2 Mbps", &remainUl, &remainDl)
 
 	// No recorded debit: this is a slice-derived rule, so nothing was taken for it.
-	if err := policy.RemovePccRule("rule-1", nil); err != nil {
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil {
 		t.Fatalf("RemovePccRule: %v", err)
 	}
 	if remainUl != 4096 || remainDl != 8192 {
@@ -288,7 +291,7 @@ func TestReplaceGbrDebitRestoresTheLedgerWhenTheNewRequestDoesNotFit(t *testing.
 
 	// The proof the budget check alone cannot give: releasing the rule must still return the debit
 	// that is once again in force.
-	if err := policy.RemovePccRule("rule-1", nil); err != nil {
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil {
 		t.Fatalf("RemovePccRule: %v", err)
 	}
 	if remainUl != 1024+1024 || remainDl != 8192+2048 {
@@ -546,5 +549,65 @@ func TestTheSatelliteNonGbr5QIIsRecognised(t *testing.T) {
 	}
 	if IsStandardisedGbr5QI(satellite) {
 		t.Error("5QI 10 must not be treated as a guaranteed-rate flow")
+	}
+}
+
+// A request refused part-way puts back everything it changed: the decision, the packet filters, the budget
+// and what the ledger records as taken, so that the rule it had removed is credited once when it goes.
+func TestSnapshotForRollbackRestoresTheSessionPolicy(t *testing.T) {
+	remainUl, remainDl := 1000.0, 1000.0
+	policy := newPolicyHoldingGbrRule(1, "", "", &remainUl, &remainDl)
+	policy.PackFiltMapToPccRuleId["1"] = testPccRuleID
+	policy.PccRuleIdGenarator, policy.PackFiltIdGenarator = 2, 2
+	held := models.QosData{QosId: testQosID}
+	held.SetGbrUl("100 Kbps")
+	held.SetGbrDl("100 Kbps")
+	if err := policy.DebitForAuthorizedQos(&held, true, true); err != nil {
+		t.Fatal(err)
+	}
+	decision := policy.PolicyDecision
+
+	restore := policy.SnapshotForRollback()
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil { // credits the 100 Kbps back
+		t.Fatal(err)
+	}
+	delete(policy.PackFiltMapToPccRuleId, "1")
+	policy.PccRuleIdGenarator, policy.PackFiltIdGenarator = 7, 7
+	taken := models.QosData{QosId: "qos-2"}
+	taken.SetGbrUl("950 Kbps")
+	taken.SetGbrDl("950 Kbps")
+	if err := policy.DebitForAuthorizedQos(&taken, true, true); err != nil {
+		t.Fatal(err)
+	}
+	restore()
+
+	if policy.PolicyDecision != decision {
+		t.Error("the restore replaced the decision the session holds instead of restoring it")
+	}
+	if _, ok := policy.PolicyDecision.GetPccRules()[testPccRuleID]; !ok {
+		t.Error("the removed rule is not back")
+	}
+	if _, ok := policy.PolicyDecision.GetQosDecs()[testQosID]; !ok {
+		t.Error("the removed QoS data is not back")
+	}
+	if policy.PackFiltMapToPccRuleId["1"] != testPccRuleID {
+		t.Error("the packet filter of the rule is not back")
+	}
+	if policy.PccRuleIdGenarator != 2 || policy.PackFiltIdGenarator != 2 {
+		t.Errorf("generators %d/%d, want 2/2", policy.PccRuleIdGenarator, policy.PackFiltIdGenarator)
+	}
+	if remainUl != 900 || remainDl != 900 {
+		t.Errorf("budget ul=%v dl=%v, want 900 each, the restored rule's 100 Kbps taken", remainUl, remainDl)
+	}
+	if _, ok := policy.gbrDebits["qos-2"]; ok {
+		t.Error("the debit of the refused request is still recorded")
+	}
+
+	// the restored rule's debit is recorded again, so its removal gives back what it took, once
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if remainUl != 1000 || remainDl != 1000 {
+		t.Errorf("after the rule goes: budget ul=%v dl=%v, want 1000 each", remainUl, remainDl)
 	}
 }

@@ -7,6 +7,8 @@ package util
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/omec-project/openapi/v2/models"
 	"github.com/omec-project/pcf/logger"
@@ -137,27 +139,47 @@ func GetPccRuleByAfAppId(pccRules map[string]*models.PccRule, afAppId string) (s
 	return "", nil, false
 }
 
+// GetPccRuleByFlowInfos finds the rule that carries exactly the flows given, by their packet filters (see
+// packetFilterOf): media with the very same flows share a rule. A rule that carries only some of them, or more, is
+// not theirs -- sharing it would leave the flows only one holder asked for installed after that holder lets go of
+// the rule. Nor is a rule without flows, one installed for an application.
 func GetPccRuleByFlowInfos(pccRules map[string]*models.PccRule, flowInfos []models.FlowInformation) (string, *models.PccRule, bool) {
-	found := false
-	set := make(map[string]models.FlowInformation)
-
+	want := make(map[packetFilter]bool, len(flowInfos))
 	for _, flowInfo := range flowInfos {
-		set[flowInfo.GetFlowDescription()] = flowInfo
+		want[packetFilterOf(&flowInfo)] = true
 	}
-
-	for key, pccRule := range pccRules {
-		found = true
-		for _, flowInfo := range pccRule.FlowInfos {
-			if _, exists := set[flowInfo.GetFlowDescription()]; !exists {
-				found = false
-				break
-			}
+	for _, key := range slices.Sorted(maps.Keys(pccRules)) {
+		pccRule := pccRules[key]
+		if len(pccRule.GetFlowInfos()) == 0 {
+			continue
 		}
-		if found {
+		has := make(map[packetFilter]bool, len(pccRule.GetFlowInfos()))
+		for _, flowInfo := range pccRule.GetFlowInfos() {
+			has[packetFilterOf(&flowInfo)] = true
+		}
+		if maps.Equal(has, want) {
 			return key, pccRule, true
 		}
 	}
 	return "", nil, false
+}
+
+// packetFilter is what a flow of a PCC rule matches traffic by (TS 29.512, clause 5.6.2.14): its flow description,
+// the direction the description applies in, and the IPv4 ToS or IPv6 traffic class, the IPSec SPI and the IPv6
+// flow label it carries, if any. The flow description alone does not tell an uplink flow from the downlink one:
+// on N7 both are written "permit out", their direction given apart (see flowDescFromN5toN7 in the producer).
+type packetFilter struct {
+	description, direction, tosTrafficClass, spi, flowLabel string
+}
+
+func packetFilterOf(flowInfo *models.FlowInformation) packetFilter {
+	return packetFilter{
+		description:     flowInfo.GetFlowDescription(),
+		direction:       string(flowInfo.GetFlowDirection()),
+		tosTrafficClass: flowInfo.GetTosTrafficClass(),
+		spi:             flowInfo.GetSpi(),
+		flowLabel:       flowInfo.GetFlowLabel(),
+	}
 }
 
 func SetPccRuleRelatedData(decicion *models.SmPolicyDecision, pccRule *models.PccRule,

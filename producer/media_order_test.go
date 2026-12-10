@@ -76,7 +76,7 @@ func TestTransferMedCompRmConvertsSubComponentsWithoutAnEventsSubscription(t *te
 			t.Errorf("sub component %s got an events subscription it was not given", key)
 		}
 	}
-	if got := subs["1"]; got.GetMarBwDl() != "2048 Kbps" || got.GetMarBwUl() != "2048 Kbps" || len(got.FDescs) != 2 || got.GetFNum() != 1 {
+	if got := subs["1"]; got.GetMarBwDl() != testVideoBw || got.GetMarBwUl() != testVideoBw || len(got.FDescs) != 2 || got.GetFNum() != 1 {
 		t.Errorf("the flow of sub component 1 was not carried over: %+v", got)
 	}
 	if got := subs["2"]; got.GetFlowUsage() != models.FLOWUSAGE_RTCP {
@@ -107,5 +107,31 @@ func TestTransferEvSubscRmKeepsWhatTheSubscriptionHas(t *testing.T) {
 	rm.AvrgWndw = *openapi.NewNullableInt32(&window)
 	if got := transferEvSubscRmToEvSubsc(rm); got == nil || got.GetAvrgWndw() != 30 {
 		t.Errorf("the averaging window was not carried over: %+v", got)
+	}
+}
+
+// The AF writes a flow "permit in" for the uplink and "permit out" for the downlink; a PCC rule writes it "permit
+// out" and gives its direction apart. Only the keyword at the start is the direction.
+func TestFlowDescFromN5toN7(t *testing.T) {
+	const downlink = "permit out 17 from any to 10.45.0.2 49170"
+	cases := []struct {
+		n5, n7 string
+		dir    models.FlowDirectionRm
+	}{
+		{downlink, downlink, models.FLOWDIRECTIONRM_DOWNLINK},
+		{"permit in 17 from 10.45.0.2 49170 to any", "permit out 17 from 10.45.0.2 49170 to any", models.FLOWDIRECTIONRM_UPLINK},
+		{"permit inout 17 from any to 10.45.0.2 49170", downlink, models.FLOWDIRECTIONRM_BIDIRECTIONAL},
+		{"permit in ip from any to any permit in", "permit out ip from any to any permit in", models.FLOWDIRECTIONRM_UPLINK},
+	}
+	for _, tc := range cases {
+		n7, dir, err := flowDescFromN5toN7(tc.n5)
+		if err != nil || n7 != tc.n7 || dir != tc.dir {
+			t.Errorf("%q: %q %v %v, want %q %v", tc.n5, n7, dir, err, tc.n7, tc.dir)
+		}
+	}
+	for _, bad := range []string{"permit inbound 17 from any to any", "deny out ip from any to any", ""} {
+		if n7, dir, err := flowDescFromN5toN7(bad); err == nil {
+			t.Errorf("%q: %q %v, want an error", bad, n7, dir)
+		}
 	}
 }

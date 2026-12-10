@@ -5,6 +5,7 @@ package producer
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -17,6 +18,11 @@ const (
 
 	// 128 Kbps for the RTP flow and for the RTCP flow of a voice stream, as the AF asks, added up
 	voiceRate = "256.000000 Kbps"
+
+	// rates the cases below expect, as the PCF states them
+	videoWithRtcpRate = "2150.400000 Kbps" // 2048 Kbps of video and 5% of it for RTCP
+	rate1024Kbps      = "1024.000000 Kbps"
+	rate64Kbps        = "64.000000 Kbps"
 )
 
 // rtpFlow and rtcpFlow are the sub components an IMS call has for a media stream: the flows of the stream
@@ -95,10 +101,10 @@ func TestUpdateQosInMedSubCompsSumsTheBandwidthOfEveryFlow(t *testing.T) {
 			maxDl: "2176.000000 Kbps", maxUl: "2176.000000 Kbps",
 		},
 		{
-			name:  "the bandwidth is on the media component only: each non-RTCP flow takes it, RTCP takes 5%",
+			name:  "the bandwidth is on the media component only: the media takes it, RTCP takes 5%",
 			comp:  mediaComp(models.MEDIATYPE_VIDEO, "2048 Kbps", ""),
 			subs:  []models.MediaSubComponent{rtpFlow(1, "49180", ""), rtcpFlow("49181", "")},
-			maxDl: "2150.400000 Kbps", maxUl: "2150.400000 Kbps",
+			maxDl: videoWithRtcpRate, maxUl: videoWithRtcpRate,
 		},
 		{
 			name:  "a sub component's own bandwidth is used instead of the media component's, not added to it",
@@ -114,14 +120,43 @@ func TestUpdateQosInMedSubCompsSumsTheBandwidthOfEveryFlow(t *testing.T) {
 				return c
 			}(),
 			subs:  []models.MediaSubComponent{rtpFlow(1, "49170", "")},
-			maxDl: "2048.000000 Kbps", maxUl: "1024.000000 Kbps",
+			maxDl: "2048.000000 Kbps", maxUl: rate1024Kbps,
 		},
 		{
 			name:  "a minimum bandwidth of the media component is the guaranteed rate",
 			comp:  mediaComp(models.MEDIATYPE_AUDIO, "", "64 Kbps"),
 			subs:  []models.MediaSubComponent{rtpFlow(1, "49170", "128 Kbps"), rtcpFlow("49171", "128 Kbps")},
 			maxDl: voiceRate, maxUl: voiceRate,
-			gbrDl: "64.000000 Kbps", gbrUl: "64.000000 Kbps",
+			gbrDl: rate64Kbps, gbrUl: rate64Kbps,
+		},
+		{
+			// TS 29.513 clause 7.3.3: the media component's bandwidths are those of the media component as a
+			// whole, not of each of its flows
+			name:  "two RTP sub components count the minimum bandwidth of the media component once",
+			comp:  mediaComp(models.MEDIATYPE_VIDEO, "", "64 Kbps"),
+			subs:  []models.MediaSubComponent{rtpFlow(1, "49180", "1024 Kbps"), rtcpFlow("49181", "64 Kbps"), rtpFlow(3, "49182", "512 Kbps")},
+			maxDl: "1600.000000 Kbps", maxUl: "1600.000000 Kbps",
+			gbrDl: rate64Kbps, gbrUl: rate64Kbps,
+		},
+		{
+			name: "two RTP and two RTCP sub components on the bandwidths of the media component count them once",
+			comp: mediaComp(models.MEDIATYPE_VIDEO, "2048 Kbps", "1024 Kbps"),
+			subs: []models.MediaSubComponent{
+				rtpFlow(1, "49180", ""), rtcpFlow("49181", ""),
+				rtpFlow(3, "49182", ""), func() models.MediaSubComponent { s := rtcpFlow("49183", ""); s.FNum = 4; return s }(),
+			},
+			maxDl: videoWithRtcpRate, maxUl: videoWithRtcpRate, // 2048 + 5% of 2048
+			gbrDl: rate1024Kbps, gbrUl: rate1024Kbps,
+		},
+		{
+			name: "a sub component's own bandwidth counts once for each direction, however many flows it has in it",
+			comp: mediaComp(models.MEDIATYPE_AUDIO, "", ""),
+			subs: func() []models.MediaSubComponent {
+				s := rtpFlow(1, "49170", "128 Kbps")
+				s.FDescs = append(s.FDescs, "permit out 17 from any to "+testUeIp+" 49172", "permit in 17 from "+testUeIp+" 49172 to any")
+				return []models.MediaSubComponent{s}
+			}(),
+			maxDl: "128.000000 Kbps", maxUl: "128.000000 Kbps",
 		},
 		{
 			name: "no bandwidth anywhere leaves the rates unset",
@@ -239,7 +274,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesTheSumOfTheFlows(t *testing.T
 				ul, dl := 10000.0, 10000.0
 				smPolicy.SeedRemainGbr(&ul, &dl)
 
-				rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(tc.media, "", ""), subs, tc.var5qi, flowInfosOf(t, subs))
+				rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(tc.media, "", ""), subs, tc.var5qi, flowInfosOf(t, subs), 0, pendingMedia{})
 				if problem != nil {
 					t.Fatalf("order %v: %+v", fNums(subs), problem)
 				}
@@ -265,7 +300,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesWhatIsLeftOfTheBudget(t *test
 	ul, dl := 2000.0, 2000.0 // less than the 2176 the flows add up to
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs))
+	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
 	if problem != nil {
 		t.Fatalf("the call was refused: %+v", problem)
 	}
@@ -286,7 +321,7 @@ func TestHandleCombinedMediaSubComponentsRefusesAGuaranteedRateAboveTheBudget(t 
 	ul, dl := 2000.0, 2000.0
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	_, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", "3000 Kbps"), subs, 2, flowInfosOf(t, subs))
+	_, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", "3000 Kbps"), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
 	if problem == nil {
 		t.Fatal("a guaranteed rate above the budget was accepted")
 	}
@@ -304,12 +339,64 @@ func TestHandleCombinedMediaSubComponentsIgnoresRemovedSubComponents(t *testing.
 	ul, dl := 10000.0, 10000.0
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs))
+	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
 	if problem != nil {
 		t.Fatal(problem)
 	}
 	qos := (*smPolicy.PolicyDecision.QosDecs)[rule.GetRefQosData()[0]]
 	if want := fmt.Sprintf("%f Kbps", 2176.0); qos.GetGbrDl() != want {
 		t.Errorf("GBR %q, want %q: the removed flow must not count", qos.GetGbrDl(), want)
+	}
+}
+
+// The holders of a rule are found by the "medCompN" and "fNum" attributes its keys are made of, not by the keys
+// of the maps of components and sub components: a consumer that keys them otherwise must not have the demand of
+// one component taken for another's.
+func TestMediaDemandsFindsHoldersByTheirNumbers(t *testing.T) {
+	voice := mediaComp(models.MEDIATYPE_AUDIO, "", "")
+	voice.MedCompN = 1
+	voice.SetMedSubComps(map[string]models.MediaSubComponent{"a": rtpFlow(1, "49170", "128 Kbps")})
+	video := mediaComp(models.MEDIATYPE_VIDEO, "", "")
+	video.MedCompN = 2
+	video.SetMedSubComps(map[string]models.MediaSubComponent{
+		"b": rtpFlow(1, "49180", "2048 Kbps"),
+		"c": rtcpFlow("49181", "128 Kbps"),
+	})
+	// keyed the wrong way round: by the number of the other component
+	comps := map[string]models.MediaComponent{"2": *voice, "1": *video}
+	base := util5qiQos()
+
+	cases := []struct {
+		name    string
+		ruleIDs map[string]string
+		want    []qosDemand
+	}{
+		{
+			name:    "sub components",
+			ruleIDs: map[string]string{"2-1": "r1", "2-2": "r1", "1-1": "r2"},
+			want:    []qosDemand{mediaDemand(base, video, sortedMedSubComps(video))},
+		},
+		{
+			name:    "one sub component",
+			ruleIDs: map[string]string{"2-2": "r1", "2-1": "r2"},
+			want:    []qosDemand{mediaDemand(base, video, []models.MediaSubComponent{video.GetMedSubComps()["c"]})},
+		},
+		{
+			name:    "whole component",
+			ruleIDs: map[string]string{"2": "r1", "1": "r2"},
+			want:    []qosDemand{mediaDemand(base, video, nil)},
+		},
+		{
+			name:    "no such sub component",
+			ruleIDs: map[string]string{"2-3": "r1"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mediaDemands(comps, tc.ruleIDs, "r1", base)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("demands %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

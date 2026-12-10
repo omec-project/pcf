@@ -85,6 +85,24 @@ type AppSessionData struct {
 	EventUri string
 
 	AppSessionId string
+
+	// unboundMu guards the AppSessionContext of a session that has no SM policy, a background data transfer
+	// session; see StateLock.
+	unboundMu sync.Mutex
+}
+
+// StateLock returns the lock that guards the session's AppSessionContext and event subscription. A session
+// bound to an SM policy is guarded by the policy's PolicyMu, which its handlers already hold while they
+// change both the policy and the session. A background data transfer session has no SM policy and is guarded
+// by a lock of its own, so that concurrent modifications of it are serialized too.
+//
+// The lock is not held across a request to another NF: a handler works out what it needs from such a request
+// first, and then publishes the result under the lock.
+func (s *AppSessionData) StateLock() sync.Locker {
+	if s.SmPolicyData != nil {
+		return &s.SmPolicyData.PolicyMu
+	}
+	return &s.unboundMu
 }
 
 // PCF_Self Create new PCF context
