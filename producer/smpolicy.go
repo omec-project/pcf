@@ -880,18 +880,21 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 		}
 		afEventsNotification.EvNotifs = append(afEventsNotification.EvNotifs, afNotif)
 	}
+	// What each application session's notification is built from is taken here, under the lock that
+	// removed the failed rules, with the release of the sessions' mappings of them: once the lock is
+	// released, a modification of a session could map its media to other rules, and the failure of the
+	// ones it had would no longer be found to report.
+	var reports []appSessionReport
+	if afEventsNotification.EvNotifs != nil {
+		reports = appSessionReports(smPolicy, ruleIdsOf(failRules), ruleIdsOf(successRules))
+	}
 	// The response is marshalled by the HTTP layer after this returns, so it cannot be the stored
 	// decision itself. Snapshot taken while the lock is still held, then released — the
-	// notifications below send to application functions over the network, and
-	// sendSmPolicyRelatedAppSessionNotification reads each session's rules under its own read
-	// lock, which would block against this one.
+	// notifications below send to application functions over the network.
 	answered := snapshotForNotification(smPolicyDecision)
 	unlockPolicy()
 
-	if afEventsNotification.EvNotifs != nil {
-		sendSmPolicyRelatedAppSessionNotification(
-			smPolicy, afEventsNotification, request.AccuUsageReports, successRules, failRules)
-	}
+	sendSmPolicyRelatedAppSessionNotification(reports, afEventsNotification, request.AccuUsageReports)
 
 	if errCause != "" {
 		problemDetail := util.GetProblemDetail(errCause, util.ERROR_TRIGGER_EVENT)
@@ -903,189 +906,223 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 	return answered, nil
 }
 
-func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyData,
-	notification models.EventsNotification, usageReports []models.AccuUsageReport,
-	successRules, failRules []models.RuleReport,
+// sendSmPolicyRelatedAppSessionNotification tells the application functions of the SM policy's application
+// sessions about the events of an SMF report they subscribed to (TS 29.514, clause 4.2.5), each from its report
+// (see appSessionReports). The sends are blocking POSTs: the caller has released PolicyMu before calling this,
+// as it must.
+func sendSmPolicyRelatedAppSessionNotification(reports []appSessionReport, notification models.EventsNotification,
+	usageReports []models.AccuUsageReport,
 ) {
-	for _, appSessionId := range smPolicy.AppSessionIds() {
-		if val, exist := pcfContext.PCF_Self().AppSessionPool.Load(appSessionId); exist {
-			appSession := val.(*pcfContext.AppSessionData)
-			// Copied under the lock the subscription PUT, PATCH and DELETE write these fields
-			// under, and released before anything is sent: a notification built from half of one
-			// subscription and half of the next would go to the wrong callback or carry the wrong
-			// events. Taken here, not by the caller, because that caller has released PolicyMu
-			// before this runs and must have: the sends below are blocking POSTs.
-			smPolicy.PolicyMu.RLock()
-			events := maps.Clone(appSession.Events)
-			eventURI := appSession.EventUri
-			smPolicy.PolicyMu.RUnlock()
-			if len(events) == 0 {
+	for _, view := range reports {
+		if len(view.events) == 0 {
+			continue
+		}
+		sessionNotif := models.EventsNotification{}
+		for _, notif := range notification.EvNotifs {
+			if _, found := view.events[notif.Event]; !found {
 				continue
 			}
-			sessionNotif := models.EventsNotification{}
-			for _, notif := range notification.EvNotifs {
-				if _, found := events[notif.Event]; found {
-					switch notif.Event {
-					case models.AFEVENTPCF_ACCESS_TYPE_CHANGE:
-						sessionNotif.AccessType = notification.AccessType
-						sessionNotif.RatType = notification.RatType
-					case models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION:
-						failItem := models.ResourcesAllocationInfo{
-							McResourcStatus: models.MEDIACOMPONENTRESOURCESSTATUS_INACTIVE.Ptr(),
-						}
-						flows := make(map[int32]models.Flows)
-						for _, report := range failRules {
-							for _, pccRuleId := range report.PccRuleIds {
-								if key, exist := appSession.PccRuleIdMapToCompId[pccRuleId]; exist {
-									items := strings.Split(key, "-")
-									if items[0] != "appId" {
-										compN, err := strconv.Atoi(items[0])
-										if err != nil {
-											logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
-										}
-										compN32 := int32(compN)
-										if len(items) == 1 {
-											// Comp
-											flow := models.Flows{
-												MedCompN: compN32,
-											}
-											failItem.Flows = append(failItem.Flows, flow)
-										} else if len(items) == 2 {
-											// have subComp
-											fNum, err := strconv.Atoi(items[1])
-											if err != nil {
-												logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
-											}
-											fNum32 := int32(fNum)
-
-											flow, exist := flows[compN32]
-											if !exist {
-												flow = models.Flows{
-													MedCompN: compN32,
-													FNums:    []int32{fNum32},
-												}
-											} else {
-												flow.FNums = append(flow.FNums, fNum32)
-											}
-											flows[compN32] = flow
-										}
-									}
-									// Release related resource
-									delete(appSession.PccRuleIdMapToCompId, pccRuleId)
-									delete(appSession.RelatedPccRuleIds, key)
-								}
-							}
-						}
-						for _, flow := range flows {
-							failItem.Flows = append(failItem.Flows, flow)
-						}
-						if failItem.Flows != nil {
-							sessionNotif.FailedResourcAllocReports = append(sessionNotif.FailedResourcAllocReports, failItem)
-						} else {
-							continue
-						}
-					case models.AFEVENTPCF_PLMN_CHG:
-						sessionNotif.PlmnId = notification.PlmnId
-					case models.AFEVENTPCF_QOS_NOTIF:
-						for _, report := range sessionNotif.QncReports {
-							for _, pccRuleId := range report.RefPccRuleIds {
-								if _, exist := appSession.PccRuleIdMapToCompId[pccRuleId]; exist {
-									sessionNotif.QncReports = append(sessionNotif.QncReports, report)
-									break
-								}
-							}
-						}
-						if sessionNotif.QncReports == nil {
-							continue
-						}
-					case models.AFEVENTPCF_SUCCESSFUL_RESOURCES_ALLOCATION:
-						// Subscription to resources allocation outcome
-						if successRules == nil {
-							continue
-						}
-						flows := make(map[int32]models.Flows)
-						for _, report := range successRules {
-							for _, pccRuleId := range report.PccRuleIds {
-								if key, exist := appSession.PccRuleIdMapToCompId[pccRuleId]; exist {
-									items := strings.Split(key, "-")
-									if items[0] != "appId" {
-										compN, err := strconv.Atoi(items[0])
-										if err != nil {
-											logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
-										}
-										compN32 := int32(compN)
-										if len(items) == 1 {
-											// Comp
-											flow := models.Flows{
-												MedCompN: compN32,
-											}
-											notif.Flows = append(notif.Flows, flow)
-										} else if len(items) == 2 {
-											// have subComp
-											fNum, err := strconv.Atoi(items[1])
-											if err != nil {
-												logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
-											}
-											fNum32 := int32(fNum)
-											flow, exist := flows[compN32]
-											if !exist {
-												flow = models.Flows{
-													MedCompN: compN32,
-													FNums:    []int32{fNum32},
-												}
-											} else {
-												flow.FNums = append(flow.FNums, fNum32)
-											}
-											flows[compN32] = flow
-										}
-									}
-								}
-							}
-						}
-						for _, flow := range flows {
-							notif.Flows = append(notif.Flows, flow)
-						}
-						if notif.Flows == nil {
-							continue
-						}
-					case models.AFEVENTPCF_USAGE_REPORT:
-						for _, report := range usageReports {
-							for _, pccRuleId := range appSession.RelatedPccRuleIds {
-								if pccRule, exist := appSession.SmPolicyData.PccRule(pccRuleId); exist {
-									if pccRule.RefUmData != nil && pccRule.RefUmData[0] == report.GetRefUmIds() {
-										accumulatedUsage := models.AccumulatedUsage{}
-										if report.HasNextTimeUsage() {
-											accumulatedUsage.SetDuration(report.GetTimeUsage())
-										}
-										if report.HasVolUsage() {
-											accumulatedUsage.SetTotalVolume(report.GetVolUsage())
-										}
-										if report.HasVolUsageUplink() {
-											accumulatedUsage.SetUplinkVolume(report.GetVolUsageUplink())
-										}
-										if report.HasVolUsageDownlink() {
-											accumulatedUsage.SetDownlinkVolume(report.GetVolUsageDownlink())
-										}
-										sessionNotif.SetUsgRep(accumulatedUsage)
-										break
-									}
-								}
-							}
-							if sessionNotif.UsgRep != nil {
-								sessionNotif.EvNotifs = append(sessionNotif.EvNotifs, notif)
-								break
-							}
-						}
-						fallthrough
-					default:
-						continue
-					}
-					sessionNotif.EvNotifs = append(sessionNotif.EvNotifs, notif)
+			switch notif.Event {
+			case models.AFEVENTPCF_ACCESS_TYPE_CHANGE:
+				sessionNotif.AccessType = notification.AccessType
+				sessionNotif.RatType = notification.RatType
+			case models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION:
+				if len(view.failedFlows) == 0 {
+					continue
 				}
+				sessionNotif.FailedResourcAllocReports = append(sessionNotif.FailedResourcAllocReports,
+					models.ResourcesAllocationInfo{
+						McResourcStatus: models.MEDIACOMPONENTRESOURCESSTATUS_INACTIVE.Ptr(),
+						Flows:           view.failedFlows,
+					})
+			case models.AFEVENTPCF_PLMN_CHG:
+				sessionNotif.PlmnId = notification.PlmnId
+			case models.AFEVENTPCF_QOS_NOTIF:
+				// the reports of the SMF that are about a rule of this session, with only its rules: a report
+				// can be about the rules of other sessions too, which are not this AF's to know
+				for _, report := range notification.QncReports {
+					if own := ownRuleIds(report.GetRefPccRuleIds(), view.hasRule); len(own) > 0 {
+						report.SetRefPccRuleIds(own) // report is a copy; own a slice of its own
+						sessionNotif.QncReports = append(sessionNotif.QncReports, report)
+					}
+				}
+				if sessionNotif.QncReports == nil {
+					continue
+				}
+			case models.AFEVENTPCF_SUCCESSFUL_RESOURCES_ALLOCATION:
+				if len(view.successFlows) == 0 {
+					continue
+				}
+				notif.Flows = append(notif.Flows, view.successFlows...)
+			case models.AFEVENTPCF_USAGE_REPORT:
+				usage, found := usageOfSession(usageReports, view.usageMonitoringIds)
+				if !found {
+					continue
+				}
+				sessionNotif.SetUsgRep(usage)
+			default:
+				continue
 			}
-			if sessionNotif.EvNotifs != nil {
-				sendAppSessionEventNotificationTo(appSession.AppSessionId, eventURI, sessionNotif)
-			}
+			sessionNotif.EvNotifs = append(sessionNotif.EvNotifs, notif)
+		}
+		if sessionNotif.EvNotifs != nil {
+			sendAppSessionEventNotificationTo(view.appSessionID, view.eventURI, sessionNotif)
 		}
 	}
+}
+
+// appSessionReport is what an application session's notification of an SMF report is built from, copied
+// under PolicyMu.
+type appSessionReport struct {
+	appSessionID string
+	events       map[models.AfEventPcf]models.AfNotifMethod
+	eventURI     string
+	// the media flows of the session that the rules of the report carry
+	failedFlows, successFlows []models.Flows
+	// the PCC rules of the session, after those the SMF failed to install are released
+	rules map[string]bool
+	// the usage monitoring data the rules of the session refer to
+	usageMonitoringIds []string
+}
+
+func (r appSessionReport) hasRule(pccRuleID string) bool { return r.rules[pccRuleID] }
+
+// appSessionReports are what the notifications of an SMF report to the application sessions of the SM policy
+// are built from, one for each session (see appSessionReportView). The caller holds PolicyMu, the lock it removed
+// the rules the SMF failed to install under, and sends the notifications once it has released it.
+func appSessionReports(smPolicy *pcfContext.UeSmPolicyData, failedRuleIDs, successRuleIDs []string) []appSessionReport {
+	var reports []appSessionReport
+	for _, appSessionID := range slices.Sorted(slices.Values(smPolicy.AppSessionIds())) {
+		val, exist := pcfContext.PCF_Self().AppSessionPool.Load(appSessionID)
+		if !exist {
+			continue
+		}
+		appSession, ok := val.(*pcfContext.AppSessionData)
+		if !ok {
+			continue
+		}
+		reports = append(reports, appSessionReportView(smPolicy, appSession, failedRuleIDs, successRuleIDs))
+	}
+	return reports
+}
+
+// appSessionReportView copies what the notification of an SMF report to appSession is built from, and releases
+// the session's mappings of the rules the SMF failed to install, whose rules the caller has already removed: the
+// session no longer has them, whether or not it subscribed to the failure. The caller holds PolicyMu.
+//
+// It goes by RelatedPccRuleIds, which maps each media component or sub component to its rule. Several sub
+// components of a media component share one rule, and the reverse map, PccRuleIdMapToCompId, keeps only one
+// of them for it: a report built from it would leave the others out, and a release by it would leave them
+// pointing at a rule that is gone.
+func appSessionReportView(smPolicy *pcfContext.UeSmPolicyData, appSession *pcfContext.AppSessionData,
+	failedRuleIDs, successRuleIDs []string,
+) appSessionReport {
+	view := appSessionReport{
+		appSessionID: appSession.AppSessionId,
+		events:       maps.Clone(appSession.Events),
+		eventURI:     appSession.EventUri,
+		failedFlows:  mediaFlowsOfRules(failedRuleIDs, appSession.RelatedPccRuleIds),
+		successFlows: mediaFlowsOfRules(successRuleIDs, appSession.RelatedPccRuleIds),
+	}
+	for key, pccRuleID := range appSession.RelatedPccRuleIds {
+		if slices.Contains(failedRuleIDs, pccRuleID) {
+			delete(appSession.RelatedPccRuleIds, key)
+			delete(appSession.PccRuleIdMapToCompId, pccRuleID)
+		}
+	}
+	view.rules = make(map[string]bool, len(appSession.RelatedPccRuleIds))
+	pccRules := smPolicy.PolicyDecision.GetPccRules()
+	for _, pccRuleID := range appSession.RelatedPccRuleIds {
+		if view.rules[pccRuleID] {
+			continue // a rule several sub components share
+		}
+		view.rules[pccRuleID] = true
+		if pccRule, exist := pccRules[pccRuleID]; exist && len(pccRule.GetRefUmData()) > 0 {
+			view.usageMonitoringIds = append(view.usageMonitoringIds, pccRule.GetRefUmData()[0])
+		}
+	}
+	return view
+}
+
+// ownRuleIds are the PCC rules of pccRuleIDs that hasRule says are the session's, in a new slice.
+func ownRuleIds(pccRuleIDs []string, hasRule func(string) bool) []string {
+	var own []string
+	for _, pccRuleID := range pccRuleIDs {
+		if hasRule(pccRuleID) {
+			own = append(own, pccRuleID)
+		}
+	}
+	return own
+}
+
+// ruleIdsOf are the PCC rules the reports are about.
+func ruleIdsOf(reports []models.RuleReport) []string {
+	var ids []string
+	for _, report := range reports {
+		ids = append(ids, report.GetPccRuleIds()...)
+	}
+	return ids
+}
+
+// mediaFlowsOfRules are the media flows of an application session that the PCC rules carry, by media
+// component number, from the session's map of media components and sub components to rules: a rule installed
+// for a media component as a whole ("compN") is a flow of that component, one installed for sub components
+// ("compN-fNum", several of which can share one rule) adds their flow numbers. A rule the session installed
+// for an application ("appID-...") is no media flow.
+func mediaFlowsOfRules(pccRuleIDs []string, byComp map[string]string) []models.Flows {
+	var comps []models.Flows
+	subs := make(map[int32]models.Flows)
+	for _, key := range slices.Sorted(maps.Keys(byComp)) {
+		if !slices.Contains(pccRuleIDs, byComp[key]) {
+			continue
+		}
+		compPart, fNumPart, hasSub := strings.Cut(key, "-")
+		compN, err := strconv.ParseInt(compPart, 10, 32)
+		if err != nil {
+			continue // not a media component
+		}
+		if !hasSub {
+			comps = append(comps, models.Flows{MedCompN: int32(compN)})
+			continue
+		}
+		fNum, err := strconv.ParseInt(fNumPart, 10, 32)
+		if err != nil {
+			logger.SMpolicyLog.Errorf("flow number of %q: %+v", key, err)
+			continue
+		}
+		flow := subs[int32(compN)]
+		flow.MedCompN = int32(compN)
+		flow.FNums = append(flow.FNums, int32(fNum))
+		subs[int32(compN)] = flow
+	}
+	for _, compN := range slices.Sorted(maps.Keys(subs)) {
+		flow := subs[compN]
+		slices.Sort(flow.FNums)
+		comps = append(comps, flow)
+	}
+	return comps
+}
+
+// usageOfSession is the usage of the first report about usage monitoring data the session's rules refer to.
+func usageOfSession(usageReports []models.AccuUsageReport, usageMonitoringIds []string) (models.AccumulatedUsage, bool) {
+	for _, report := range usageReports {
+		if !slices.Contains(usageMonitoringIds, report.GetRefUmIds()) {
+			continue
+		}
+		usage := models.AccumulatedUsage{}
+		if report.HasTimeUsage() {
+			usage.SetDuration(report.GetTimeUsage())
+		}
+		if report.HasVolUsage() {
+			usage.SetTotalVolume(report.GetVolUsage())
+		}
+		if report.HasVolUsageUplink() {
+			usage.SetUplinkVolume(report.GetVolUsageUplink())
+		}
+		if report.HasVolUsageDownlink() {
+			usage.SetDownlinkVolume(report.GetVolUsageDownlink())
+		}
+		return usage, true
+	}
+	return models.AccumulatedUsage{}, false
 }

@@ -1,0 +1,59 @@
+{
+  "ascReqData": {
+    "afAppId": "+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel\"",
+    "dnn": "ims",
+    "evSubsc": {
+      "events": [
+        {
+          "event": "QOS_NOTIF",
+          "notifMethod": "PERIODIC",
+          "repPeriod": 60
+        },
+        {
+          "event": "ANI_REPORT",
+          "notifMethod": "ONE_TIME"
+        }
+      ],
+      "notifUri": "http://127.0.0.201:8000/naf-callback/v1/app-sessions/SESSION-ID"
+    },
+    "gpsi": "msisdn-9000000001",
+    "medComponents": {
+      "1": {
+        "codecs": [
+          "downlink\noffer\n",
+          "uplink\nanswer\n"
+        ],
+        "medCompN": 1,
+        "medSubComps": {
+          "1": {
+            "fDescs": [
+              "permit out 17 from any to 10.45.0.2 49170",
+              "permit in 17 from 10.45.0.2 49170 to any"
+            ],
+            "fNum": 1,
+            "fStatus": "ENABLED",
+            "flowUsage": "NO_INFO",
+            "marBwDl": "128 Kbps",
+            "marBwUl": "128 Kbps"
+          },
+          "2": {
+            "fDescs": [
+              "permit out 17 from any to 10.45.0.2 49171",
+              "permit in 17 from 10.45.0.2 49171 to any"
+            ],
+            "fNum": 2,
+            "fStatus": "ENABLED",
+            "flowUsage": "RTCP",
+            "marBwDl": "128 Kbps",
+            "marBwUl": "128 Kbps"
+          }
+        },
+        "medType": "AUDIO",
+        "qosReference": "qosVoNR"
+      }
+    },
+    "notifUri": "http://127.0.0.201:8000/naf-callback/v1/app-sessions/SESSION-ID",
+    "suppFeat": "14034",
+    "ueIpv4": "10.45.0.2"
+  }
+}

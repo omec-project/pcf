@@ -116,7 +116,7 @@ func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testi
 		{FlowDescription: new("permit in ip from 10.0.0.1 to any")},
 	}
 
-	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 9, flowInfos)
+	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 9, flowInfos, 0, pendingMedia{})
 	if problemDetails != nil {
 		t.Fatalf("unexpected problem details: %+v", problemDetails)
 	}
@@ -150,45 +150,57 @@ func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testi
 	}
 }
 
-func TestHandleCombinedMediaSubComponentsReusesExistingRuleAndAddsNewFlow(t *testing.T) {
-	smPolicy := newCombinedMediaTestPolicy()
-	existingRule := util.CreatePccRule(7, 10, []models.FlowInformation{{
-		FlowDescription: new("permit out ip from any to 10.0.0.1"),
-		PackFiltId:      new("77"),
-	}}, "")
-	smPolicy.PolicyDecision.PccRules[existingRule.GetPccRuleId()] = existingRule
-	smPolicy.PackFiltMapToPccRuleId["77"] = existingRule.GetPccRuleId()
-	smPolicy.PackFiltIdGenarator = 5
-
-	flowInfos := []models.FlowInformation{
-		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
-		{FlowDescription: new("permit in ip from 10.0.0.1 to any")},
+// Media with exactly the flows of an existing rule share it. Media with more flows than it get a rule of their
+// own: a rule extended with their flows would keep enforcing those after they let go of it.
+func TestHandleCombinedMediaSubComponentsSharesOnlyARuleWithTheSameFlows(t *testing.T) {
+	newPolicy := func() (*pcfContext.UeSmPolicyData, *models.PccRule) {
+		smPolicy := newCombinedMediaTestPolicy()
+		existingRule := util.CreatePccRule(7, 10, []models.FlowInformation{{
+			FlowDescription: new("permit out ip from any to 10.0.0.1"),
+			PackFiltId:      new("77"),
+		}}, "")
+		smPolicy.PolicyDecision.PccRules[existingRule.GetPccRuleId()] = existingRule
+		smPolicy.PackFiltMapToPccRuleId["77"] = existingRule.GetPccRuleId()
+		smPolicy.PackFiltIdGenarator = 5
+		return smPolicy, existingRule
+	}
+	install := func(smPolicy *pcfContext.UeSmPolicyData, flowInfos []models.FlowInformation) *models.PccRule {
+		t.Helper()
+		pccRule, problemDetails := handleCombinedMediaSubComponents(
+			smPolicy,
+			models.NewMediaComponentWithDefaults(),
+			[]models.MediaSubComponent{{FNum: 1, FStatus: models.FLOWSTATUS_ENABLED.Ptr()}},
+			9,
+			flowInfos,
+			0,
+			pendingMedia{},
+		)
+		if problemDetails != nil {
+			t.Fatalf("unexpected problem details: %+v", problemDetails)
+		}
+		return pccRule
 	}
 
-	pccRule, problemDetails := handleCombinedMediaSubComponents(
-		smPolicy,
-		models.NewMediaComponentWithDefaults(),
-		[]models.MediaSubComponent{{FNum: 1, FStatus: models.FLOWSTATUS_ENABLED.Ptr()}},
-		9,
-		flowInfos,
-	)
-	if problemDetails != nil {
-		t.Fatalf("unexpected problem details: %+v", problemDetails)
-	}
-	if got, want := pccRule.GetPccRuleId(), existingRule.GetPccRuleId(); got != want {
-		t.Fatalf("unexpected reused PCC rule ID %q, want %q", got, want)
-	}
-	if got := len(pccRule.FlowInfos); got != 2 {
-		t.Fatalf("unexpected flow count %d, want 2", got)
-	}
-	if got, want := pccRule.FlowInfos[1].GetPackFiltId(), "5"; got != want {
-		t.Fatalf("unexpected new PackFiltId %q, want %q", got, want)
-	}
-	if got := smPolicy.PackFiltMapToPccRuleId["5"]; got != existingRule.GetPccRuleId() {
-		t.Fatalf("unexpected PackFilt mapping for new flow: %q", got)
+	smPolicy, existingRule := newPolicy()
+	same := install(smPolicy, []models.FlowInformation{{FlowDescription: new("permit out ip from any to 10.0.0.1")}})
+	if same.GetPccRuleId() != existingRule.GetPccRuleId() || len(same.GetFlowInfos()) != 1 {
+		t.Errorf("rule %q with %d flows, want the existing %q as it was", same.GetPccRuleId(), len(same.GetFlowInfos()),
+			existingRule.GetPccRuleId())
 	}
 	if got := smPolicy.PccRuleIdGenarator; got != 1 {
-		t.Fatalf("expected PCC rule generator to remain unchanged, got %d", got)
+		t.Errorf("expected PCC rule generator to remain unchanged, got %d", got)
+	}
+
+	smPolicy, existingRule = newPolicy()
+	more := install(smPolicy, []models.FlowInformation{
+		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
+		{FlowDescription: new("permit in ip from 10.0.0.1 to any")},
+	})
+	if more.GetPccRuleId() == existingRule.GetPccRuleId() {
+		t.Errorf("media with more flows took over rule %q", existingRule.GetPccRuleId())
+	}
+	if len(more.GetFlowInfos()) != 2 || len(existingRule.GetFlowInfos()) != 1 {
+		t.Errorf("flows: new rule %d, existing rule %d; want 2 and 1", len(more.GetFlowInfos()), len(existingRule.GetFlowInfos()))
 	}
 }
 
@@ -293,7 +305,7 @@ func TestHandleCombinedMediaSubComponentsAuthorisesGbr5QIAboveFour(t *testing.T)
 		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
 	}
 
-	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 66, flowInfos)
+	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 66, flowInfos, 0, pendingMedia{})
 	if problemDetails != nil {
 		t.Fatalf("unexpected problem details: %+v", problemDetails)
 	}

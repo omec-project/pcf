@@ -9,12 +9,14 @@ package producer
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,88 +78,192 @@ func postAppSessionCallbackJSON(uri string, request any, callbackName string) {
 	}
 }
 
-func transferAfRoutReqRmToAfRoutReq(AfRoutReqRm models.AfRoutingRequirementRm) models.AfRoutingRequirement {
-	spVal := models.SpatialValidity{
-		PresenceInfoList: AfRoutReqRm.SpVal.Get().GetPresenceInfoList(),
-	}
+func transferAfRoutReqRmToAfRoutReq(afRoutReqRm models.AfRoutingRequirementRm) models.AfRoutingRequirement {
 	afRoutReq := models.AfRoutingRequirement{
-		AppReloc:     AfRoutReqRm.AppReloc,
-		RouteToLocs:  AfRoutReqRm.RouteToLocs,
-		SpVal:        &spVal,
-		TempVals:     AfRoutReqRm.TempVals,
-		UpPathChgSub: AfRoutReqRm.UpPathChgSub,
+		RouteToLocs:       afRoutReqRm.GetRouteToLocs(),
+		TempVals:          afRoutReqRm.GetTempVals(),
+		EasIpReplaceInfos: afRoutReqRm.GetEasIpReplaceInfos(),
 	}
+	if spValRm, ok := present(afRoutReqRm.GetSpValOk()); ok {
+		afRoutReq.SetSpVal(*models.NewSpatialValidity(spValRm.GetPresenceInfoList()))
+	}
+	// The attributes of the same type in both, set when present and not null.
+	copyPresent(afRoutReqRm.GetAppRelocOk, afRoutReq.SetAppReloc)
+	copyPresent(afRoutReqRm.GetUpPathChgSubOk, afRoutReq.SetUpPathChgSub)
+	copyPresent(afRoutReqRm.GetAddrPreserIndOk, afRoutReq.SetAddrPreserInd)
+	copyPresent(afRoutReqRm.GetSimConnIndOk, afRoutReq.SetSimConnInd)
+	copyPresent(afRoutReqRm.GetSimConnTermOk, afRoutReq.SetSimConnTerm)
+	copyPresent(afRoutReqRm.GetEasRedisIndOk, afRoutReq.SetEasRedisInd)
+	copyPresent(afRoutReqRm.GetMaxAllowedUpLatOk, afRoutReq.SetMaxAllowedUpLat)
+	copyPresent(afRoutReqRm.GetTfcCorreInfoOk, afRoutReq.SetTfcCorreInfo)
 	return afRoutReq
 }
 
-// transferQosMonitoringInformationRmToQosMonitoringInformation only copies fields that
-// were present in the removal model, preserving optional-field absence.
-func transferQosMonitoringInformationRmToQosMonitoringInformation(qosMonRm *models.QosMonitoringInformationRm) *models.QosMonitoringInformation {
+// transferQosMonitoringInformationRmToQosMonitoringInformation converts QoS monitoring information of a
+// modification, with the attributes it has: an absent or null one stays absent. Nil when there is none.
+func transferQosMonitoringInformationRmToQosMonitoringInformation(qosMonRm *models.QosMonitoringInformationRm,
+) *models.QosMonitoringInformation {
+	if qosMonRm == nil {
+		return nil
+	}
 	qosMon := models.NewQosMonitoringInformation()
-	if qosMonRm.HasRepThreshDl() {
-		qosMon.SetRepThreshDl(qosMonRm.GetRepThreshDl())
-	}
-	if qosMonRm.HasRepThreshUl() {
-		qosMon.SetRepThreshUl(qosMonRm.GetRepThreshUl())
-	}
-	if qosMonRm.HasRepThreshRp() {
-		qosMon.SetRepThreshRp(qosMonRm.GetRepThreshRp())
-	}
-	if qosMonRm.HasRepThreshDatRateUl() {
-		qosMon.SetRepThreshDatRateUl(qosMonRm.GetRepThreshDatRateUl())
-	}
-	if qosMonRm.HasRepThreshDatRateDl() {
-		qosMon.SetRepThreshDatRateDl(qosMonRm.GetRepThreshDatRateDl())
-	}
-	if qosMonRm.HasConThreshDl() {
-		qosMon.SetConThreshDl(qosMonRm.GetConThreshDl())
-	}
-	if qosMonRm.HasConThreshUl() {
-		qosMon.SetConThreshUl(qosMonRm.GetConThreshUl())
-	}
+	copyPresent(qosMonRm.GetRepThreshDlOk, qosMon.SetRepThreshDl)
+	copyPresent(qosMonRm.GetRepThreshUlOk, qosMon.SetRepThreshUl)
+	copyPresent(qosMonRm.GetRepThreshRpOk, qosMon.SetRepThreshRp)
+	copyPresent(qosMonRm.GetRepThreshDatRateUlOk, qosMon.SetRepThreshDatRateUl)
+	copyPresent(qosMonRm.GetRepThreshDatRateDlOk, qosMon.SetRepThreshDatRateDl)
+	copyPresent(qosMonRm.GetConThreshDlOk, qosMon.SetConThreshDl)
+	copyPresent(qosMonRm.GetConThreshUlOk, qosMon.SetConThreshUl)
 	return qosMon
 }
 
-// transferUsageThresholdRmToUsageThreshold only copies fields that were present in the
-// removal model, preserving optional-field absence.
+// transferUsageThresholdRmToUsageThreshold converts a usage threshold of a modification, with the attributes it
+// has: an absent or null one stays absent. Nil when there is none.
 func transferUsageThresholdRmToUsageThreshold(usgThresRm *models.UsageThresholdRm) *models.UsageThreshold {
+	if usgThresRm == nil {
+		return nil
+	}
 	usgThres := models.NewUsageThreshold()
-	if usgThresRm.HasDuration() {
-		usgThres.SetDuration(usgThresRm.GetDuration())
-	}
-	if usgThresRm.HasTotalVolume() {
-		usgThres.SetTotalVolume(usgThresRm.GetTotalVolume())
-	}
-	if usgThresRm.HasDownlinkVolume() {
-		usgThres.SetDownlinkVolume(usgThresRm.GetDownlinkVolume())
-	}
-	if usgThresRm.HasUplinkVolume() {
-		usgThres.SetUplinkVolume(usgThresRm.GetUplinkVolume())
-	}
+	copyPresent(usgThresRm.GetDurationOk, usgThres.SetDuration)
+	copyPresent(usgThresRm.GetTotalVolumeOk, usgThres.SetTotalVolume)
+	copyPresent(usgThresRm.GetDownlinkVolumeOk, usgThres.SetDownlinkVolume)
+	copyPresent(usgThresRm.GetUplinkVolumeOk, usgThres.SetUplinkVolume)
 	return usgThres
 }
 
-func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.MediaComponent {
-	medSubComps := make(map[string]models.MediaSubComponent)
-	for id, medSubCompRm := range medCompRm.GetMedSubComps() {
-		evSubscRm := medSubCompRm.EvSubsc.Get()
-		qosMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMon.Get())
-		qosMonDatRate := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMonDatRate.Get())
-		pdvMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.PdvMon.Get())
-		congestMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.CongestMon.Get())
-		usgThres := transferUsageThresholdRmToUsageThreshold(evSubscRm.UsgThres.Get())
-		evSubsc := models.NewEventsSubscReqData(evSubscRm.GetEvents())
-		evSubsc.SetNotifUri(evSubscRm.GetNotifUri())
-		evSubsc.SetReqQosMonParams(evSubscRm.GetReqQosMonParams())
-		evSubsc.SetQosMon(*qosMon)
-		evSubsc.SetQosMonDatRate(*qosMonDatRate)
-		evSubsc.SetPdvReqMonParams(evSubscRm.GetPdvReqMonParams())
-		evSubsc.SetPdvMon(*pdvMon)
-		evSubsc.SetCongestMon(*congestMon)
-		evSubsc.SetReqAnis(evSubscRm.GetReqAnis())
+// transferEvSubscRmToEvSubsc converts the events subscription of a media sub component of a modification,
+// with the attributes it has: an absent or null one stays absent. A sub component need not have one, in which
+// case there is nothing to convert.
+func transferEvSubscRmToEvSubsc(evSubscRm *models.EventsSubscReqDataRm) *models.EventsSubscReqData {
+	if evSubscRm == nil {
+		return nil
+	}
+	evSubsc := models.NewEventsSubscReqData(evSubscRm.GetEvents())
+	setQosMon := func(qosMonRm *models.QosMonitoringInformationRm, set func(models.QosMonitoringInformation)) {
+		if qosMon := transferQosMonitoringInformationRmToQosMonitoringInformation(qosMonRm); qosMon != nil {
+			set(*qosMon)
+		}
+	}
+	setQosMon(evSubscRm.QosMon.Get(), evSubsc.SetQosMon)
+	setQosMon(evSubscRm.QosMonDatRate.Get(), evSubsc.SetQosMonDatRate)
+	setQosMon(evSubscRm.PdvMon.Get(), evSubsc.SetPdvMon)
+	setQosMon(evSubscRm.CongestMon.Get(), evSubsc.SetCongestMon)
+	if usgThres := transferUsageThresholdRmToUsageThreshold(evSubscRm.UsgThres.Get()); usgThres != nil {
 		evSubsc.SetUsgThres(*usgThres)
-		evSubsc.SetNotifCorreId(evSubscRm.GetNotifCorreId())
-		evSubsc.SetAvrgWndw(*evSubscRm.AvrgWndw.Get())
+	}
+	if v, ok := evSubscRm.GetReqQosMonParamsOk(); ok {
+		evSubsc.SetReqQosMonParams(v)
+	}
+	if v, ok := evSubscRm.GetPdvReqMonParamsOk(); ok {
+		evSubsc.SetPdvReqMonParams(v)
+	}
+	if v, ok := evSubscRm.GetReqAnisOk(); ok {
+		evSubsc.SetReqAnis(v)
+	}
+	copyPresent(evSubscRm.GetNotifUriOk, evSubsc.SetNotifUri)
+	copyPresent(evSubscRm.GetNotifCorreIdOk, evSubsc.SetNotifCorreId)
+	copyPresent(evSubscRm.GetDirectNotifIndOk, evSubsc.SetDirectNotifInd)
+	copyPresent(evSubscRm.GetAvrgWndwOk, evSubsc.SetAvrgWndw)
+	return evSubsc
+}
+
+// transferMedCompRmToMedComp converts a media component of a modification into the media component the
+// application session keeps, with every attribute the modification gives it: the session keeps it as the
+// service information of that media component (TS 29.514, clause 4.2.3.2), and a later GET or modification
+// answers with it. An attribute that is absent or null in the modification is absent in the result.
+func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.MediaComponent {
+	medComp := models.NewMediaComponent(medCompRm.GetMedCompN())
+	// Left absent when the modification has none: a component without sub components is one an application
+	// identifier describes, and the caller tells the two apart by whether there are any.
+	if medCompRm.HasMedSubComps() {
+		medComp.SetMedSubComps(transferMedSubCompsRm(medCompRm.GetMedSubComps()))
+	}
+	medComp.SetCodecs(medCompRm.GetCodecs())
+	if v, ok := present(medCompRm.GetAfRoutReqOk()); ok {
+		medComp.SetAfRoutReq(transferAfRoutReqRmToAfRoutReq(v))
+	}
+	if v, ok := present(medCompRm.GetPreemptCapOk()); ok {
+		medComp.SetPreemptCap(models.PreemptionCapability(v))
+	}
+	if v, ok := present(medCompRm.GetPreemptVulnOk()); ok {
+		medComp.SetPreemptVuln(models.PreemptionVulnerability(v))
+	}
+	if v, ok := present(medCompRm.GetTsnQosOk()); ok {
+		tsnQos := models.NewTsnQosContainer()
+		if burst, ok := present(v.GetMaxTscBurstSizeOk()); ok {
+			tsnQos.SetMaxTscBurstSize(burst)
+		}
+		if delay, ok := present(v.GetTscPackDelayOk()); ok {
+			tsnQos.SetTscPackDelay(delay)
+		}
+		if per, ok := present(v.GetMaxPerOk()); ok {
+			tsnQos.SetMaxPer(per)
+		}
+		if prio, ok := present(v.GetTscPrioLevelOk()); ok {
+			tsnQos.SetTscPrioLevel(prio)
+		}
+		medComp.SetTsnQos(*tsnQos)
+	}
+	if v, ok := present(medCompRm.GetPduSetQosDlOk()); ok {
+		medComp.SetPduSetQosDl(models.PduSetQosPara(v))
+	}
+	if v, ok := present(medCompRm.GetPduSetQosUlOk()); ok {
+		medComp.SetPduSetQosUl(models.PduSetQosPara(v))
+	}
+	// The attributes of the same type in both, set when present and not null.
+	copyPresent(medCompRm.GetAfAppIdOk, medComp.SetAfAppId)
+	copyPresent(medCompRm.GetAfSfcReqOk, medComp.SetAfSfcReq)
+	copyPresent(medCompRm.GetQosReferenceOk, medComp.SetQosReference)
+	copyPresent(medCompRm.GetDisUeNotifOk, medComp.SetDisUeNotif)
+	copyPresent(medCompRm.GetContVerOk, medComp.SetContVer)
+	copyPresent(medCompRm.GetDesMaxLatencyOk, medComp.SetDesMaxLatency)
+	copyPresent(medCompRm.GetDesMaxLossOk, medComp.SetDesMaxLoss)
+	copyPresent(medCompRm.GetFlusIdOk, medComp.SetFlusId)
+	copyPresent(medCompRm.GetFStatusOk, medComp.SetFStatus)
+	copyPresent(medCompRm.GetMarBwDlOk, medComp.SetMarBwDl)
+	copyPresent(medCompRm.GetMarBwUlOk, medComp.SetMarBwUl)
+	copyPresent(medCompRm.GetMaxPacketLossRateDlOk, medComp.SetMaxPacketLossRateDl)
+	copyPresent(medCompRm.GetMaxPacketLossRateUlOk, medComp.SetMaxPacketLossRateUl)
+	copyPresent(medCompRm.GetMaxSuppBwDlOk, medComp.SetMaxSuppBwDl)
+	copyPresent(medCompRm.GetMaxSuppBwUlOk, medComp.SetMaxSuppBwUl)
+	copyPresent(medCompRm.GetMedTypeOk, medComp.SetMedType)
+	copyPresent(medCompRm.GetMinDesBwDlOk, medComp.SetMinDesBwDl)
+	copyPresent(medCompRm.GetMinDesBwUlOk, medComp.SetMinDesBwUl)
+	copyPresent(medCompRm.GetMirBwDlOk, medComp.SetMirBwDl)
+	copyPresent(medCompRm.GetMirBwUlOk, medComp.SetMirBwUl)
+	copyPresent(medCompRm.GetPrioSharingIndOk, medComp.SetPrioSharingInd)
+	copyPresent(medCompRm.GetResPrioOk, medComp.SetResPrio)
+	copyPresent(medCompRm.GetRrBwOk, medComp.SetRrBw)
+	copyPresent(medCompRm.GetRsBwOk, medComp.SetRsBw)
+	copyPresent(medCompRm.GetSharingKeyDlOk, medComp.SetSharingKeyDl)
+	copyPresent(medCompRm.GetSharingKeyUlOk, medComp.SetSharingKeyUl)
+	copyPresent(medCompRm.GetTscaiInputDlOk, medComp.SetTscaiInputDl)
+	copyPresent(medCompRm.GetTscaiInputUlOk, medComp.SetTscaiInputUl)
+	copyPresent(medCompRm.GetTscaiTimeDomOk, medComp.SetTscaiTimeDom)
+	copyPresent(medCompRm.GetCapBatAdaptationOk, medComp.SetCapBatAdaptation)
+	copyPresent(medCompRm.GetRTLatencyIndOk, medComp.SetRTLatencyInd)
+	copyPresent(medCompRm.GetProtoDescDlOk, medComp.SetProtoDescDl)
+	copyPresent(medCompRm.GetProtoDescUlOk, medComp.SetProtoDescUl)
+	copyPresent(medCompRm.GetPeriodUlOk, medComp.SetPeriodUl)
+	copyPresent(medCompRm.GetPeriodDlOk, medComp.SetPeriodDl)
+	copyPresent(medCompRm.GetL4sIndOk, medComp.SetL4sInd)
+	if v, ok := medCompRm.GetAltSerReqsOk(); ok {
+		medComp.SetAltSerReqs(v)
+	}
+	if v, ok := medCompRm.GetAltSerReqsDataOk(); ok {
+		medComp.SetAltSerReqsData(v)
+	}
+	return medComp
+}
+
+// transferMedSubCompsRm converts the sub components of a media component of a modification. A sub component
+// the merge patch sets to null is removed, and so is not among them.
+func transferMedSubCompsRm(medSubCompsRm map[string]*models.MediaSubComponentRm) map[string]models.MediaSubComponent {
+	medSubComps := make(map[string]models.MediaSubComponent, len(medSubCompsRm))
+	for id, medSubCompRm := range medSubCompsRm {
+		if medSubCompRm == nil {
+			continue
+		}
 		medSubComps[id] = models.MediaSubComponent{
 			AfSigProtocol:    medSubCompRm.AfSigProtocol,
 			EthfDescs:        medSubCompRm.GetEthfDescs(),
@@ -169,43 +275,91 @@ func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.Medi
 			MarBwUl:          medSubCompRm.MarBwUl.Get(),
 			TosTrCl:          medSubCompRm.TosTrCl.Get(),
 			FlowUsage:        medSubCompRm.FlowUsage,
-			EvSubsc:          evSubsc,
+			EvSubsc:          transferEvSubscRmToEvSubsc(medSubCompRm.EvSubsc.Get()),
 		}
 	}
-	medComp := models.NewMediaComponent(medCompRm.GetMedCompN())
-	if medCompRm.HasAfAppId() {
-		medComp.SetAfAppId(medCompRm.GetAfAppId())
+	return medSubComps
+}
+
+// mergeMedCompPatch is the media component a modification makes of stored, the one the application session
+// has (nil if none): the modification is a JSON merge patch (TS 29.514, clause 4.2.3.2; IETF RFC 7396), so
+// what it leaves out stays as it was, what it sets to null is removed, and the rest replaces what was there --
+// a sub component it changes the flows of keeps its other attributes, and the media component keeps its media
+// type, QoS reference and sub components it does not name.
+func mergeMedCompPatch(stored *models.MediaComponent, patch *models.MediaComponentRm) (*models.MediaComponent, error) {
+	if stored == nil {
+		return transferMedCompRmToMedComp(patch), nil
 	}
-	if medCompRm.HasAfRoutReq() {
-		medComp.SetAfRoutReq(transferAfRoutReqRmToAfRoutReq(medCompRm.GetAfRoutReq()))
+	base, err := jsonDocument(stored)
+	if err != nil {
+		return nil, fmt.Errorf("media component %d: %w", stored.GetMedCompN(), err)
 	}
-	if medCompRm.HasContVer() {
-		medComp.SetContVer(medCompRm.GetContVer())
+	changes, err := jsonDocument(patch)
+	if err != nil {
+		return nil, fmt.Errorf("media component %d: %w", patch.GetMedCompN(), err)
 	}
-	medComp.SetCodecs(medCompRm.GetCodecs())
-	if medCompRm.HasFStatus() {
-		medComp.SetFStatus(medCompRm.GetFStatus())
+	merged, err := json.Marshal(applyMergePatch(base, changes))
+	if err != nil {
+		return nil, fmt.Errorf("media component %d: %w", stored.GetMedCompN(), err)
 	}
-	if medCompRm.HasMarBwDl() {
-		medComp.SetMarBwDl(medCompRm.GetMarBwDl())
+	// Read back as a modification, which now has no nulls, so that it converts as one does.
+	var mergedRm models.MediaComponentRm
+	if err := json.Unmarshal(merged, &mergedRm); err != nil {
+		return nil, fmt.Errorf("media component %d: %w", stored.GetMedCompN(), err)
 	}
-	if medCompRm.HasMarBwUl() {
-		medComp.SetMarBwUl(medCompRm.GetMarBwUl())
+	return transferMedCompRmToMedComp(&mergedRm), nil
+}
+
+// jsonDocument is v as a JSON document of maps, slices and values, its numbers kept exact.
+func jsonDocument(v any) (any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
 	}
-	medComp.SetMedSubComps(medSubComps)
-	if medCompRm.HasMedType() {
-		medComp.SetMedType(medCompRm.GetMedType())
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	var doc any
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, err
 	}
-	if medCompRm.HasMirBwDl() {
-		medComp.SetMirBwDl(medCompRm.GetMirBwDl())
+	return doc, nil
+}
+
+// applyMergePatch applies a JSON merge patch to a document (IETF RFC 7396, clause 2). target is changed.
+func applyMergePatch(target, patch any) any {
+	changes, ok := patch.(map[string]any)
+	if !ok {
+		return patch
 	}
-	if medCompRm.HasMirBwUl() {
-		medComp.SetMirBwUl(medCompRm.GetMirBwUl())
+	doc, ok := target.(map[string]any)
+	if !ok {
+		doc = map[string]any{}
 	}
-	if medCompRm.HasResPrio() {
-		medComp.SetResPrio(medCompRm.GetResPrio())
+	for name, value := range changes {
+		if value == nil {
+			delete(doc, name)
+		} else {
+			doc[name] = applyMergePatch(doc[name], value)
+		}
 	}
-	return medComp
+	return doc
+}
+
+// present turns what a GetXOk accessor returns into a value and whether there is one: a removable attribute
+// that is set to null has a nil value, and is not present.
+func present[T any](v *T, _ bool) (T, bool) {
+	if v == nil {
+		var zero T
+		return zero, false
+	}
+	return *v, true
+}
+
+// copyPresent sets an attribute through set when getOk has a value for it.
+func copyPresent[T any](getOk func() (*T, bool), set func(T)) {
+	if v, ok := present(getOk()); ok {
+		set(v)
+	}
 }
 
 // HandlePostAppSessionsContext - Creates a new Individual Application Session Context resource
@@ -249,11 +403,13 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	// Initial BDT policy indication(the only one which is not related to session)
 	if ascReqData.Get().GetBdtRefId() != "" {
 		logger.PolicyAuthorizationLog.Infof("handling BDT Policy Indication for BdtRefId: %s", ascReqData.Get().GetBdtRefId())
-		if err := handleBDTPolicyInd(pcfSelf, appSessCtx); err != nil {
+		respData, err := bdtPolicyIndication(pcfSelf, ascReqData.Get().GetSuppFeat(), ascReqData.Get().GetBdtRefId())
+		if err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_REQUEST_PARAMETERS)
 			logger.PolicyAuthorizationLog.Errorf("BDT Policy Indication failed: %v", err)
 			return nil, "", problemDetail
 		}
+		appSessCtx.SetAscRespData(*respData) // the session is not published yet
 		appSessID := fmt.Sprintf("BdtRefId-%s", ascReqData.Get().GetBdtRefId())
 		data := pcfContext.AppSessionData{
 			AppSessionId:      appSessID,
@@ -292,6 +448,17 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	smPolicy.PolicyMu.Lock()
 	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
 	defer unlockPolicy()
+	// A refused creation installs nothing (TS 29.514, clause 4.2.2.2: rejected service information is
+	// answered with a 403). Its media components are installed one by one, and a later one can
+	// still be refused after an earlier one took its rule and its guaranteed rate, which no application
+	// session would then be left to remove. Registered after the unlock, the restore runs before it.
+	rollback := smPolicy.SnapshotForRollback()
+	committed := false
+	defer func() {
+		if !committed {
+			rollback()
+		}
+	}()
 	ue := smPolicy.PcfUe
 	updateSMpolicy := false
 
@@ -319,7 +486,9 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		var arp int32 = 1
 		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
 		logger.PolicyAuthorizationLog.Infof("processing %d MediaComponents", len(ascReqData.Get().GetMedComponents()))
-		for _, medComp := range ascReqData.Get().GetMedComponents() {
+		medComps := ascReqData.Get().GetMedComponents()
+		for _, medCompKey := range medCompKeysInOrder(medComps, func(c models.MediaComponent) int32 { return c.MedCompN }) {
+			medComp := medComps[medCompKey]
 			var pccRule *models.PccRule
 			var appID string
 			var routeReq *models.AfRoutingRequirement
@@ -331,11 +500,13 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 				var5qi = mapped
 			}
 			logger.PolicyAuthorizationLog.Infof("processing Media Component[%d]", medComp.GetMedCompN())
-			if medComp.HasMedSubComps() {
+			// with sub components left to carry flows; a component whose every sub component was removed
+			// has none, and is installed for its application identifier, if it has one, or refused
+			if len(medComp.GetMedSubComps()) > 0 {
 				logger.PolicyAuthorizationLog.Infof("handling Media Component [%d] with %d sub-components", medComp.GetMedCompN(), len(medComp.GetMedSubComps()))
 				var allFlowInfos []models.FlowInformation
 				var medSubCompsList []models.MediaSubComponent
-				for _, medSubComp := range medComp.GetMedSubComps() {
+				for _, medSubComp := range sortedMedSubComps(&medComp) {
 					logger.PolicyAuthorizationLog.Debugf("extracting FlowInfos for FNum [%d]", medSubComp.GetFNum())
 
 					if flowInfos, err := getFlowInfos(&medSubComp); err != nil {
@@ -347,7 +518,8 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 						medSubCompsList = append(medSubCompsList, medSubComp)
 					}
 				}
-				if tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, &medComp, medSubCompsList, var5qi, allFlowInfos); problemDetail != nil {
+				if tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, &medComp, medSubCompsList, var5qi, allFlowInfos, 0,
+					pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds}); problemDetail != nil {
 					return nil, "", problemDetail
 				} else {
 					pccRule = tempPccRule
@@ -410,32 +582,10 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			} else {
 				pccRule = existingPccRule
 				logger.PolicyAuthorizationLog.Debugf("found existing PCC Rule for AppID: %s, RuleID: %s", appID, pccRule.GetPccRuleId())
-				// update pccRule's qos
-				for _, qosID := range pccRule.GetRefQosData() {
-					if !smPolicy.PolicyDecision.HasQosDecs() {
-						logger.PolicyAuthorizationLog.Errorf("smPolicy.PolicyDecision.QosDecs is nil")
-						problemDetail := util.GetProblemDetail("smPolicy.PolicyDecision.QosDecs is nil", util.PDU_SESSION_NOT_AVAILABLE)
-						return nil, "", problemDetail
-					}
-					qosDecs := smPolicy.PolicyDecision.GetQosDecs()
-					qosData, ok := qosDecs[qosID]
-					if !ok {
-						continue
-					}
-					logger.PolicyAuthorizationLog.Debugf("evaluating existing QoS Data for update: QosID: %s, Var5QI: %d", qosData.GetQosId(), qosData.GetVar5qi())
-					if qosData.GetVar5qi() != var5qi || !pcfContext.IsStandardisedGbr5QI(var5qi) {
-						continue
-					}
-
-					updatedQos, ul, dl := updateQosInMedComp(*qosData, &medComp)
-					qosData = &updatedQos
-					logger.PolicyAuthorizationLog.Infof("QoS Update check passed: QosID: %s, UL changed: %v, DL changed: %v", qosData.GetQosId(), ul, dl)
-					if problemDetails := modifyRemainBitRate(smPolicy, qosData, ul, dl); problemDetails != nil {
-						logger.PolicyAuthorizationLog.Errorf("failed to modify remaining bitrate during QoS update: %v", problemDetails)
-						return nil, "", problemDetails
-					}
-					qosDecs[qosData.GetQosId()] = qosData
-					logger.PolicyAuthorizationLog.Debugf("QoS Data updated: QosID: %s", qosData.GetQosId())
+				// The rule now carries this media too: see reauthorizeSharedRule.
+				if problemDetails := reauthorizeSharedRule(smPolicy, pccRule, pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds},
+					func(base models.QosData) qosDemand { return mediaDemand(base, &medComp, nil) }); problemDetails != nil {
+					return nil, "", problemDetails
 				}
 			}
 			// Initial provisioning of traffic routing information
@@ -560,6 +710,9 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		}
 	}
 
+	// Nothing below refuses the creation: it is applied.
+	committed = true
+
 	// Allocate App Session Id
 	appSessID := ue.AllocUeAppSessionId(pcfSelf)
 	ascRespData := models.AppSessionContextRespData{}
@@ -618,6 +771,9 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	pcfSelf.AppSessionPool.Store(appSessID, &data)
 	locationHeader := util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSessID)
 	logger.PolicyAuthorizationLog.Infof("app session Id[%s] Create", appSessID)
+	// The session is published: what the AF is answered with is marshalled after the lock is released, so it
+	// is a copy, as for a modification.
+	response := snapshotAppSessionContext(appSessCtx)
 
 	// Send Notification to SMF
 	if updateSMpolicy {
@@ -639,7 +795,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 
 		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
 	}
-	return appSessCtx, locationHeader, nil
+	return response, locationHeader, nil
 }
 
 // Called only from postAppSessCtxProcedure and ModAppSessionContextProcedure, both of which
@@ -652,6 +808,8 @@ func handleCombinedMediaSubComponents(
 	medSubComps []models.MediaSubComponent,
 	var5qi int32,
 	flowInfos []models.FlowInformation,
+	precedence int32,
+	pending pendingMedia,
 ) (*models.PccRule, *models.ProblemDetails) {
 	/* //Below section used for debug purpose
 	// Print all existing PCC Rule IDs before creating new ones
@@ -681,7 +839,7 @@ func handleCombinedMediaSubComponents(
 	}
 	*/
 
-	// Step 1: Try to find an existing PCC Rule that matches the given FlowInfos
+	// Step 1: Try to find an existing PCC Rule with exactly the given FlowInfos (see GetPccRuleByFlowInfos)
 	_, existingPccRule, found := util.GetPccRuleByFlowInfos(smPolicy.PolicyDecision.PccRules, flowInfos)
 	var pccRule *models.PccRule
 	// ----------------------------------------------------------------
@@ -694,10 +852,12 @@ func handleCombinedMediaSubComponents(
 		if smPolicy.PccRuleIdGenarator <= maxExisting {
 			smPolicy.PccRuleIdGenarator = maxExisting + 1
 		}
-		// Determine max precedence among existing PCC Rules
-		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules())
+		// The precedence of the rule it replaces, if the caller gives one, or the next after every rule's
+		if precedence == 0 {
+			precedence = getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules()) + 1
+		}
 		// Create new PCC Rule (TS 29.214: QoS and PCC Rule handling)
-		pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, maxPrecedence+1, nil, "")
+		pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, precedence, nil, "")
 		logger.PolicyAuthorizationLog.Infof("created new PCC Rule ID [%s]", pccRule.GetPccRuleId())
 		qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, 8)
 		qosData.Arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
@@ -707,14 +867,14 @@ func handleCombinedMediaSubComponents(
 		// For a GBR flow, update QoS according to MediaSubComponents
 		if pcfContext.IsStandardisedGbr5QI(var5qi) {
 			var anyUL, anyDL bool
+			active := make([]models.MediaSubComponent, 0, len(medSubComps))
 			for _, medSubComp := range medSubComps {
-				if medSubComp.GetFStatus() == models.FLOWSTATUS_REMOVED {
-					continue
+				if medSubComp.GetFStatus() != models.FLOWSTATUS_REMOVED {
+					active = append(active, medSubComp)
 				}
-				var ul, dl bool
-				qosData, ul, dl = updateQosInMedSubComp(&qosData, medComp, &medSubComp)
-				anyUL = anyUL || ul
-				anyDL = anyDL || dl
+			}
+			if len(active) > 0 {
+				qosData, anyUL, anyDL = updateQosInMedSubComps(&qosData, medComp, active)
 			}
 			if problemDetails := modifyRemainBitRate(smPolicy, &qosData, anyUL, anyDL); problemDetails != nil {
 				return nil, problemDetails
@@ -769,21 +929,19 @@ func handleCombinedMediaSubComponents(
 			logger.PolicyAuthorizationLog.Infof("existing PCC Rule [%s] has no QosData references", pccRule.GetPccRuleId())
 		}
 
-		// Merge new flows (FlowInfos) into the existing PCC Rule if not already present
-		for _, nf := range flowInfos {
-			found := false
-			for _, ef := range pccRule.GetFlowInfos() {
-				if ef.GetFlowDescription() == nf.GetFlowDescription() {
-					found = true
-					break
-				}
+		// The rule another media holds now carries this one too: its rates are what both need, authorized
+		// against the budget, and a request that does not fit is refused rather than stored with the rates
+		// left as they were.
+		active := make([]models.MediaSubComponent, 0, len(medSubComps))
+		for _, medSubComp := range medSubComps {
+			if medSubComp.GetFStatus() != models.FLOWSTATUS_REMOVED {
+				active = append(active, medSubComp)
 			}
-			if !found {
-				nf.SetPackFiltId(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
-				smPolicy.PackFiltMapToPccRuleId[nf.GetPackFiltId()] = pccRule.GetPccRuleId()
-				smPolicy.PackFiltIdGenarator++
-				pccRule.SetFlowInfos(append(pccRule.GetFlowInfos(), nf))
-			}
+		}
+		if problemDetails := reauthorizeSharedRule(smPolicy, pccRule, pending, func(base models.QosData) qosDemand {
+			return mediaDemand(base, medComp, active)
+		}); problemDetails != nil {
+			return nil, problemDetails
 		}
 	}
 
@@ -821,6 +979,40 @@ func snapshotForNotification(decision *models.SmPolicyDecision) *models.SmPolicy
 	snapshot := pcfContext.CloneSmPolicyDecisionContainers(*decision)
 
 	return &snapshot
+}
+
+// withRemovals adds to a decision about to be notified the NULL entries removed records, for whatever the
+// procedure took out of the decision and the decision does not have again: a notification is incremental, and
+// the SMF removes a PCC rule, or a decision a rule referred to, only when the entry for it is NULL (TS 29.512,
+// clause 4.2.6.2.1). Without them the SMF keeps enforcing rules whose guaranteed rate the PCF has already
+// given back.
+func withRemovals(notified, removed *models.SmPolicyDecision) {
+	if notified == nil || removed == nil {
+		return
+	}
+	nullsFor(notified.GetPccRules, notified.SetPccRules, removed.GetPccRules())
+	nullsFor(notified.GetQosDecs, notified.SetQosDecs, removed.GetQosDecs())
+	nullsFor(notified.GetChgDecs, notified.SetChgDecs, removed.GetChgDecs())
+	nullsFor(notified.GetTraffContDecs, notified.SetTraffContDecs, removed.GetTraffContDecs())
+	nullsFor(notified.GetUmDecs, notified.SetUmDecs, removed.GetUmDecs())
+	nullsFor(notified.GetConds, notified.SetConds, removed.GetConds())
+}
+
+// nullsFor sets to NULL, in the map get gives (set gives one if it has none), each key of removed it lacks.
+func nullsFor[T any](get func() map[string]*T, set func(map[string]*T), removed map[string]*T) {
+	if len(removed) == 0 {
+		return
+	}
+	decs := get()
+	if decs == nil {
+		decs = make(map[string]*T, len(removed))
+		set(decs)
+	}
+	for id := range removed {
+		if _, kept := decs[id]; !kept {
+			decs[id] = nil
+		}
+	}
 }
 
 func buildRelatedSmPolicyDecision(
@@ -929,6 +1121,12 @@ func DeleteAppSessionContextProcedure(appSessID string,
 	}
 	// Remove related pcc rule resource
 	smPolicy := appSession.SmPolicyData
+	if smPolicy == nil {
+		// A background data transfer session: it has no SM policy, so no rules to remove and no SMF to tell.
+		pcfSelf.AppSessionPool.Delete(appSessID)
+		logger.PolicyAuthorizationLog.Infof("app session Id[%s] Del", appSessID)
+		return nil
+	}
 
 	// Held from the first change to the session's policy until just before the notification goes
 	// out, and no further: the dispatcher calls its handler synchronously, so that send is a
@@ -938,8 +1136,26 @@ func DeleteAppSessionContextProcedure(appSessID string,
 	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
 	defer unlockPolicy()
 
-	for _, pccRuleID := range appSession.RelatedPccRuleIds {
-		if err := smPolicy.RemovePccRule(pccRuleID, nil); err != nil {
+	// What is removed, for the SMF to be told of: sub components that share a rule remove it once, and a rule
+	// another application session of the PDU session holds as well stays for it.
+	removed := models.NewSmPolicyDecisionWithDefaults()
+	held := appSession.RelatedPccRuleIds
+	appSession.RelatedPccRuleIds = nil
+	appSession.PccRuleIdMapToCompId = nil
+	for _, pccRuleID := range held {
+		if _, done := removed.GetPccRules()[pccRuleID]; done {
+			continue
+		}
+		if ruleHeldElsewhere(appSession, pccRuleID) {
+			// It stays for the others, with the rates they need rather than the ones this session did.
+			if rule, ok := smPolicy.PolicyDecision.GetPccRules()[pccRuleID]; ok {
+				if problem := reauthorizeSharedRule(smPolicy, rule, pendingMedia{}, nil); problem != nil {
+					logger.PolicyAuthorizationLog.Warnf("QoS of rule %s left as it was: %s", pccRuleID, problem.GetDetail())
+				}
+			}
+			continue
+		}
+		if err := smPolicy.RemovePccRule(pccRuleID, removed); err != nil {
 			logger.PolicyAuthorizationLog.Warnln(err.Error())
 		}
 	}
@@ -958,6 +1174,7 @@ func DeleteAppSessionContextProcedure(appSessID string,
 	// and sending the stored pointer would be marshalling containers another goroutine may be
 	// writing. Cloned here rather than through SnapshotPolicyDecision because the lock is held.
 	notified := snapshotForNotification(smPolicy.PolicyDecision)
+	withRemovals(notified, removed)
 	notification := models.NewSmPolicyNotification()
 	notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
 	notification.SetSmPolicyDecision(*notified)
@@ -995,7 +1212,12 @@ func GetAppSessionContextProcedure(appSessID string) (*models.ProblemDetails, *m
 		return problemDetail, nil
 	}
 	logger.PolicyAuthorizationLog.Debugf("app Session Id[%s] Get", appSessID)
-	return nil, appSession.AppSessionContext
+	// A copy taken under the session's lock: the context is marshalled after this returns, while a
+	// modification may be writing it.
+	lock := appSession.StateLock()
+	lock.Lock()
+	defer lock.Unlock()
+	return nil, snapshotAppSessionContext(appSession.AppSessionContext)
 }
 
 // HandleModAppSession - Modifies an existing Individual Application Session Context
@@ -1026,14 +1248,27 @@ func ModAppSessionContextProcedure(appSessID string,
 		return problemDetail, nil
 	}
 	appSessCtx := appSession.AppSessionContext
-	if ascUpdateData.GetBdtRefId() != "" {
-		appSessCtx.AscReqData.Get().SetBdtRefId(ascUpdateData.GetBdtRefId())
-		if err := handleBDTPolicyInd(pcfSelf, appSessCtx); err != nil {
+	if bdtRefID := ascUpdateData.GetBdtRefId(); bdtRefID != "" {
+		// The UDR is asked with what the request carries, and nothing of the session is written until it
+		// has answered: a refused modification leaves the session as it was, and one that waits for the UDR
+		// cannot overwrite what a concurrent one was accepted with. The reference and the response data
+		// are then published together, under the session's lock.
+		lock := appSession.StateLock()
+		lock.Lock()
+		reqSuppFeat := appSessCtx.AscReqData.Get().GetSuppFeat()
+		lock.Unlock()
+		respData, err := bdtPolicyIndication(pcfSelf, reqSuppFeat, bdtRefID)
+		if err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_REQUEST_PARAMETERS)
 			return problemDetail, nil
 		}
+		lock.Lock()
+		appSessCtx.AscReqData.Get().SetBdtRefId(bdtRefID)
+		appSessCtx.SetAscRespData(*respData)
+		response := snapshotAppSessionContext(appSessCtx)
+		lock.Unlock()
 		logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Updated", appSessID)
-		return nil, appSessCtx
+		return nil, response
 	}
 	smPolicy := appSession.SmPolicyData
 	if smPolicy == nil {
@@ -1047,6 +1282,18 @@ func ModAppSessionContextProcedure(appSessID string,
 	smPolicy.PolicyMu.Lock()
 	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
 	defer unlockPolicy()
+	// A refused modification leaves the application session and the SM policy as they were: updated service
+	// information that is not acceptable is answered with a 403 (TS 29.514, clause 4.2.3.2), and the session
+	// keeps the service information it had. The media components of the patch are all removed before any is
+	// reinstalled, and a later one can still be refused, so everything the request writes before its last
+	// refusal is put back. Registered after the unlock, the restore runs before it, under the lock.
+	rollback := snapshotAppSessionForRollback(appSession)
+	committed := false
+	defer func() {
+		if !committed {
+			rollback()
+		}
+	}()
 	// InfluenceOnTrafficRouting = 1 in 29514 &  Traffic Steering Control support = 1 in 29512
 	traffRoutSupp := util.CheckSuppFeat(appSessCtx.AscRespData.GetSuppFeat(),
 		1) && util.CheckSuppFeat(smPolicy.PolicyDecision.GetSuppFeat(), 1)
@@ -1054,16 +1301,104 @@ func ModAppSessionContextProcedure(appSessID string,
 	// Event Subscription
 	eventSubs := make(map[models.AfEventPcf]models.AfNotifMethod)
 	updateSMpolicy := false
+	// What the modification takes out of the decision, for the SMF to be told of.
+	removed := models.NewSmPolicyDecisionWithDefaults()
 
 	if ascUpdateData.HasMedComponents() {
-		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
-		for compN, medCompRm := range ascUpdateData.GetMedComponents() {
-			removeMediaComp(appSession, compN)
-			if reflect.ValueOf(medCompRm).IsZero() {
-				// media component is null => removal only, nothing to reinstall
-				continue
+		// Above every rule there is before any is removed: what a component the patch adds is given, so that it
+		// cannot take the precedence of a rule the patch replaces and reinstalls after it.
+		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules())
+		updatedMedComps := ascUpdateData.GetMedComponents()
+		updatedCompNs := medCompKeysInOrder(updatedMedComps, func(c *models.MediaComponentRm) int32 {
+			if c == nil { // null in the patch: the component is only removed
+				return 0
 			}
-			medComp := transferMedCompRmToMedComp(medCompRm)
+			return c.MedCompN
+		})
+		// What each component becomes: the patch merged into the component the session has (TS 29.514, clause
+		// 4.2.3.2, a JSON merge patch), worked out before the session's components are removed below.
+		replacements := make(map[string]*models.MediaComponent, len(updatedCompNs))
+		storedMedComps := appSessCtx.AscReqData.Get().GetMedComponents()
+		for _, compN := range updatedCompNs {
+			medCompRm := updatedMedComps[compN]
+			if reflect.ValueOf(medCompRm).IsZero() {
+				continue // null in the patch: the component is only removed
+			}
+			var stored *models.MediaComponent
+			if comp, ok := storedMedComps[compN]; ok {
+				stored = &comp
+			}
+			merged, err := mergeMedCompPatch(stored, medCompRm)
+			if err != nil {
+				return util.GetProblemDetail(err.Error(), util.ERROR_REQUEST_PARAMETERS), nil
+			}
+			replacements[compN] = merged
+		}
+		// Every component the patch names is removed before any is reinstalled, so that the guaranteed rate the
+		// old ones held is back in the budget for all the new ones, whatever their order: a patch that moves
+		// bandwidth from the video to the audio must not find the budget still taken by the old video.
+		//
+		// A component that is reinstalled takes the precedence its rule had, so that a patch of some components
+		// keeps their order against the ones it leaves alone: a re-INVITE of the audio alone must not put it
+		// after the video. What each component's rules are, and their precedences, is taken before any is
+		// removed: components that share a rule all had its precedence, though only the removal of the last of
+		// them removes it. A rule that stays, because a component or session the patch leaves alone holds it,
+		// keeps its precedence for itself; a component the patch adds, or whose rule stays, goes after every rule.
+		oldRules := make(map[string][]*models.PccRule, len(updatedCompNs))
+		for _, compN := range updatedCompNs {
+			oldRules[compN] = mediaRules(appSession, compN)
+		}
+		for _, compN := range updatedCompNs {
+			// A component the patch only removes reinstalls nothing, and the SMF still has to be told its
+			// rules are gone.
+			if removeMediaComp(appSession, compN, removed) {
+				updateSMpolicy = true
+			}
+		}
+		// What each component the patch reinstalls may inherit: the precedences of the rules it held that are
+		// gone. One the patch only removes installs no rule, and inherits nothing.
+		inheritable := make(map[string][]int32, len(replacements))
+		for _, compN := range updatedCompNs {
+			if _, reinstall := replacements[compN]; !reinstall {
+				continue // removal only
+			}
+			for _, rule := range oldRules[compN] {
+				if _, stays := smPolicy.PolicyDecision.GetPccRules()[rule.GetPccRuleId()]; stays {
+					continue
+				}
+				if p := rule.GetPrecedence(); p != 0 && !slices.Contains(inheritable[compN], p) {
+					inheritable[compN] = append(inheritable[compN], p)
+				}
+			}
+			slices.Sort(inheritable[compN])
+		}
+		// precedenceFor is the precedence of a rule installed for component compN: the lowest it inherits that
+		// no rule has yet, or the next after every rule. It is asked for when a rule is about to be installed,
+		// so that a precedence goes to a rule that is installed, not to a component that installs none or
+		// takes up a rule already installed: components that shared a rule and now ask for different flows get
+		// distinct rules, which must not have the same precedence (TS 29.512, clause 4.2.6.2.1), the first of
+		// them the one the rule had, and one that asks for the same flows again shares the rule of the first.
+		precedenceFor := func(compN string) int32 {
+			for _, p := range inheritable[compN] {
+				if !precedenceInUse(smPolicy.PolicyDecision.GetPccRules(), p) {
+					return p
+				}
+			}
+			maxPrecedence++
+			return maxPrecedence
+		}
+		for _, compN := range updatedCompNs {
+			medComp, reinstall := replacements[compN]
+			if !reinstall {
+				continue // removal only
+			}
+			// The session keeps the component it now has, which is what the next modification removes.
+			// removeMediaComp took the old one out of it, and without the new one a later re-INVITE
+			// would find nothing to remove and leave the rules of this one, and their guaranteed rate,
+			// installed.
+			storeMediaComp(appSessCtx, compN, *medComp)
+			// What this modification has reinstalled so far, which the session records only once it is done.
+			pending := pendingMedia{comps: appSessCtx.AscReqData.Get().GetMedComponents(), ruleIDs: relatedPccRuleIds}
 			// modify MediaComp(remove and reinstall again)
 			var pccRule *models.PccRule
 			var appID string
@@ -1075,10 +1410,12 @@ func ModAppSessionContextProcedure(appSessID string,
 			if mapped, ok := util.MediaTypeTo5qiMap[medComp.GetMedType()]; ok {
 				var5qi = mapped
 			}
-			if medComp.HasMedSubComps() {
+			// with sub components left to carry flows; a component whose every sub component was removed
+			// has none, and is installed for its application identifier, if it has one, or refused
+			if len(medComp.GetMedSubComps()) > 0 {
 				var allFlowInfos []models.FlowInformation
 				var medSubCompsList []models.MediaSubComponent
-				for _, medSubComp := range medComp.GetMedSubComps() {
+				for _, medSubComp := range sortedMedSubComps(medComp) {
 					flowInfos, err := getFlowInfos(&medSubComp)
 					if err != nil {
 						problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
@@ -1088,7 +1425,7 @@ func ModAppSessionContextProcedure(appSessID string,
 					medSubCompsList = append(medSubCompsList, medSubComp)
 				}
 				tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, medComp,
-					medSubCompsList, var5qi, allFlowInfos)
+					medSubCompsList, var5qi, allFlowInfos, precedenceFor(compN), pending)
 				if problemDetail != nil {
 					return problemDetail, nil
 				}
@@ -1098,7 +1435,6 @@ func ModAppSessionContextProcedure(appSessID string,
 					relatedPccRuleIds[key] = pccRule.GetPccRuleId()
 				}
 				updateSMpolicy = true
-				maxPrecedence = getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules())
 				continue
 			} else if medComp.GetAfAppId() != "" {
 				// if medComp.AfAppId has value -> find pccRule by reqData.AfAppId, otherwise create a new pcc rule
@@ -1115,7 +1451,7 @@ func ModAppSessionContextProcedure(appSessID string,
 
 			_, existingPccRule, found := util.GetPccRuleByAfAppId(smPolicy.PolicyDecision.GetPccRules(), appID)
 			if !found { // create new pcc rule
-				pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, maxPrecedence+1, nil, appID)
+				pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, precedenceFor(compN), nil, appID)
 				// Set QoS Data
 				// TODO: use real arp
 				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, 8)
@@ -1129,20 +1465,13 @@ func ModAppSessionContextProcedure(appSessID string,
 				}
 				util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, nil, &qosData, nil, nil)
 				smPolicy.PccRuleIdGenarator++
-				maxPrecedence++
 			} else {
 				pccRule = existingPccRule
-				// update qos
-				for _, qosID := range pccRule.GetRefQosData() {
-					qosData := *(*smPolicy.PolicyDecision.QosDecs)[qosID]
-					if qosData.GetVar5qi() == var5qi && pcfContext.IsStandardisedGbr5QI(qosData.GetVar5qi()) {
-						var ul, dl bool
-						qosData, ul, dl = updateQosInMedComp(qosData, medComp)
-						if problemDetail := modifyRemainBitRate(smPolicy, &qosData, ul, dl); problemDetail != nil {
-							return problemDetail, nil
-						}
-						(*smPolicy.PolicyDecision.QosDecs)[qosData.QosId] = &qosData
-					}
+				// The rule now carries this media too: see reauthorizeSharedRule.
+				if problemDetail := reauthorizeSharedRule(smPolicy, pccRule, pending, func(base models.QosData) qosDemand {
+					return mediaDemand(base, medComp, nil)
+				}); problemDetail != nil {
+					return problemDetail, nil
 				}
 			}
 			// Modify provisioning of traffic routing information
@@ -1232,7 +1561,7 @@ func ModAppSessionContextProcedure(appSessID string,
 			appSession.EventUri = ascUpdateData.EvSubsc.Get().GetNotifUri()
 		}
 		if usgThresRm := ascUpdateData.EvSubsc.Get().UsgThres.Get(); usgThresRm != nil {
-			appSessCtx.AscReqData.Get().EvSubsc.SetUsgThres(*threshRmToThresh(usgThresRm))
+			appSessCtx.AscReqData.Get().EvSubsc.SetUsgThres(*transferUsageThresholdRmToUsageThreshold(usgThresRm))
 		}
 	} else {
 		// remove eventSubs
@@ -1245,7 +1574,7 @@ func ModAppSessionContextProcedure(appSessID string,
 	if ascUpdateData.GetAspId() != "" && ascUpdateData.GetSponId() != "" {
 		umID := util.GetUmId(ascUpdateData.GetAspId(), ascUpdateData.GetSponId())
 		var umData *models.UsageMonitoringData
-		tempUmData, err := extractUmData(umID, eventSubs, threshRmToThresh(ascUpdateData.EvSubsc.Get().UsgThres.Get()))
+		tempUmData, err := extractUmData(umID, eventSubs, transferUsageThresholdRmToUsageThreshold(ascUpdateData.EvSubsc.Get().UsgThres.Get()))
 		if err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 			return problemDetail, nil
@@ -1257,6 +1586,9 @@ func ModAppSessionContextProcedure(appSessID string,
 			return problemDetail, nil
 		}
 	}
+
+	// Nothing below refuses the modification: it is applied.
+	committed = true
 
 	if len(relatedPccRuleIds) > 0 {
 		appSession.RelatedPccRuleIds = relatedPccRuleIds
@@ -1293,6 +1625,8 @@ func ModAppSessionContextProcedure(appSessID string,
 	logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Updated", appSessID)
 
 	smPolicy.ArrangeExistEventSubscription()
+	// What the AF is answered with is marshalled after the lock is released, so it is a copy.
+	response := snapshotAppSessionContext(appSessCtx)
 
 	// Send Notification to SMF
 	if updateSMpolicy {
@@ -1300,6 +1634,7 @@ func ModAppSessionContextProcedure(appSessID string,
 		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
 		// released. Cloned directly because the lock is held here.
 		notified := snapshotForNotification(smPolicy.PolicyDecision)
+		withRemovals(notified, removed)
 		notification := models.NewSmPolicyNotification()
 		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
 		notification.SetSmPolicyDecision(*notified)
@@ -1309,7 +1644,7 @@ func ModAppSessionContextProcedure(appSessID string,
 		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
 		logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
 	}
-	return nil, appSessCtx
+	return nil, response
 }
 
 // HandleDeleteEventsSubsc - deletes the Events Subscription subresource
@@ -1603,7 +1938,11 @@ func SendAppSessionTermination(appSession *pcfContext.AppSessionData, request mo
 		logger.PolicyAuthorizationLog.Warnln("send App Session Termination Error[appSession is nil]")
 		return
 	}
+	// Read under the session's lock, and sent without it.
+	lock := appSession.StateLock()
+	lock.Lock()
 	uri := appSession.AppSessionContext.AscReqData.Get().GetNotifUri()
+	lock.Unlock()
 	if uri != "" {
 		request.SetResUri(util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSession.AppSessionId))
 		postAppSessionCallbackJSON(uri, request, "App Session Termination")
@@ -1611,11 +1950,14 @@ func SendAppSessionTermination(appSession *pcfContext.AppSessionData, request mo
 }
 
 // Handle Create/ Modify Background Data Transfer Policy Indication
-func handleBDTPolicyInd(pcfSelf *pcfContext.PCFContext, appSessCtx *models.AppSessionContext) error {
-	req := appSessCtx.AscReqData
-
+// bdtPolicyIndication works out the response data for a background data transfer policy indication
+// (TS 29.514, clauses 4.2.2.4 and 4.2.3.4): whether the transfer policy bdtRefID refers to is in its time
+// window. It reads the policy from the UDR and writes nothing, so that a caller can ask without holding the
+// session's lock and publish the result only once it has it.
+func bdtPolicyIndication(pcfSelf *pcfContext.PCFContext, reqSuppFeat, bdtRefID string,
+) (*models.AppSessionContextRespData, error) {
 	var requestSuppFeat pcfContext.SupportedFeature
-	if tempRequestSuppFeat, err := pcfContext.NewSupportedFeature(req.Get().GetSuppFeat()); err != nil {
+	if tempRequestSuppFeat, err := pcfContext.NewSupportedFeature(reqSuppFeat); err != nil {
 		logger.PolicyAuthorizationLog.Errorln("sponsored connectivity is disabled by AF")
 	} else {
 		requestSuppFeat = *tempRequestSuppFeat
@@ -1623,19 +1965,19 @@ func handleBDTPolicyInd(pcfSelf *pcfContext.PCFContext, appSessCtx *models.AppSe
 	pcfSuppFeat := pcfSelf.PcfSuppFeats[models.SERVICENAME_NPCF_POLICYAUTHORIZATION]
 	suppFeat, err := (&pcfSuppFeat).NegotiateWith(&requestSuppFeat)
 	if err != nil {
-		return fmt.Errorf("failed to negotiate supported features: %w", err)
+		return nil, fmt.Errorf("failed to negotiate supported features: %w", err)
 	}
 
 	respData := models.NewAppSessionContextRespData()
 	respData.SetServAuthInfo(models.SERVAUTHINFO_TP_NOT_KNOWN)
 	respData.SetSuppFeat(suppFeat.String())
 	client := util.GetNudrClient(getDefaultUdrUri(pcfSelf))
-	apiReadIndividualBdtDataRequest := client.IndividualBdtDataDocumentAPI.ReadIndividualBdtData(context.Background(), req.Get().GetBdtRefId())
+	apiReadIndividualBdtDataRequest := client.IndividualBdtDataDocumentAPI.ReadIndividualBdtData(context.Background(), bdtRefID)
 	bdtData, resp, err1 := client.IndividualBdtDataDocumentAPI.ReadIndividualBdtDataExecute(apiReadIndividualBdtDataRequest)
 	if err1 != nil {
-		return fmt.Errorf("UDR Get BdtData error[%s]", err1.Error())
+		return nil, fmt.Errorf("UDR Get BdtData error[%s]", err1.Error())
 	} else if resp == nil || resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("UDR Get BdtData error")
+		return nil, fmt.Errorf("UDR Get BdtData error")
 	} else {
 		defer func() {
 			if rspCloseErr := resp.Body.Close(); rspCloseErr != nil {
@@ -1649,8 +1991,7 @@ func handleBDTPolicyInd(pcfSelf *pcfContext.PCFContext, appSessCtx *models.AppSe
 			respData.ServAuthInfo = models.SERVAUTHINFO_TP_EXPIRED.Ptr()
 		}
 	}
-	appSessCtx.SetAscRespData(*respData)
-	return nil
+	return respData, nil
 }
 
 // provisioning of sponsored connectivity information
@@ -1737,6 +2078,16 @@ func getMaxPrecedence(pccRules map[string]*models.PccRule) (maxVaule int32) {
 		}
 	}
 	return
+}
+
+// precedenceInUse tells whether one of pccRules has precedence p.
+func precedenceInUse(pccRules map[string]*models.PccRule, p int32) bool {
+	for _, rule := range pccRules {
+		if rule.GetPrecedence() == p {
+			return true
+		}
+	}
+	return false
 }
 
 func getMaxPccRuleIdNum(pccRules map[string]*models.PccRule) int32 {
@@ -1845,6 +2196,9 @@ func getFlowInfos(subComp *models.MediaSubComponent) ([]models.FlowInformation, 
 		statusUsage[models.FLOWDIRECTIONRM_DOWNLINK] = false
 		statusUsage[models.FLOWDIRECTIONRM_UPLINK] = false
 	}
+	// a flow both ways is open while either of its directions is
+	statusUsage[models.FLOWDIRECTIONRM_BIDIRECTIONAL] = statusUsage[models.FLOWDIRECTIONRM_UPLINK] ||
+		statusUsage[models.FLOWDIRECTIONRM_DOWNLINK]
 	for _, desc := range subComp.GetFDescs() {
 		flowDesc, flowDir, err := flowDescFromN5toN7(desc)
 		if err != nil {
@@ -1860,20 +2214,25 @@ func getFlowInfos(subComp *models.MediaSubComponent) ([]models.FlowInformation, 
 	return flows, nil
 }
 
+// flowDescFromN5toN7 turns a flow description of the AF (N5) into one of a PCC rule (N7) and the direction it
+// applies in. On N5 the direction is the IPFilterRule's own, "in" for the uplink and "out" for the downlink (TS
+// 29.214, clause 5.3.8, which TS 29.514 refers to); on N7 a flow description is always written "permit out", its
+// direction given in "flowDirection" (TS 29.512, clause 5.6.2.14). "inout", for both directions, is accepted too.
+// Only the direction keyword at the start is rewritten: an address or port that reads the same is left alone.
 func flowDescFromN5toN7(n5Flow string) (n7Flow string, direction models.FlowDirectionRm, err error) {
-	if strings.HasPrefix(n5Flow, "permit out") {
-		n7Flow = n5Flow
-		direction = models.FLOWDIRECTIONRM_DOWNLINK
-	} else if strings.HasPrefix(n5Flow, "permit in") {
-		n7Flow = strings.ReplaceAll(n5Flow, "permit in", "permit out")
-		direction = models.FLOWDIRECTIONRM_UPLINK
-	} else if strings.HasPrefix(n5Flow, "permit inout") {
-		n7Flow = strings.ReplaceAll(n5Flow, "permit inout", "permit out")
-		direction = models.FLOWDIRECTIONRM_BIDIRECTIONAL
-	} else {
-		err = fmt.Errorf("invaild flow description[%s]", n5Flow)
+	for _, d := range []struct {
+		keyword   string
+		direction models.FlowDirectionRm
+	}{
+		{"permit out ", models.FLOWDIRECTIONRM_DOWNLINK},
+		{"permit inout ", models.FLOWDIRECTIONRM_BIDIRECTIONAL},
+		{"permit in ", models.FLOWDIRECTIONRM_UPLINK},
+	} {
+		if rest, found := strings.CutPrefix(n5Flow, d.keyword); found {
+			return "permit out " + rest, d.direction, nil
+		}
 	}
-	return
+	return "", "", fmt.Errorf("invalid flow description[%s]", n5Flow)
 }
 
 func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (models.QosData,
@@ -2007,8 +2366,126 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 	return updatedQosData, ulExist, dlExist
 }
 
-func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
-	subsComp *models.MediaSubComponent,
+// medCompKeysInOrder returns the keys of the media components in the order of their media component numbers
+// (medCompN), ties broken by key. Their map has no order, and the order decides which rule gets which id and
+// which precedence: the rules of an application session are installed in it, so that a call whose SDP lists
+// the audio before the video always gives the audio the higher priority.
+func medCompKeysInOrder[V any](comps map[string]V, medCompN func(V) int32) []string {
+	keys := make([]string, 0, len(comps))
+	for key := range comps {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(x, y string) int {
+		if c := cmp.Compare(medCompN(comps[x]), medCompN(comps[y])); c != 0 {
+			return c
+		}
+		return cmp.Compare(x, y)
+	})
+	return keys
+}
+
+// sortedMedSubComps returns the sub components of comp in the order of their flow numbers, ties broken by
+// key. Their map has no order, and the order decides which packet filter ids the flows get and, for the
+// rate sums, in which order the floating point values are added.
+func sortedMedSubComps(comp *models.MediaComponent) []models.MediaSubComponent {
+	subs := comp.GetMedSubComps()
+	keys := make([]string, 0, len(subs))
+	for key := range subs {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(x, y string) int {
+		if c := cmp.Compare(subs[x].FNum, subs[y].FNum); c != 0 {
+			return c
+		}
+		return cmp.Compare(x, y)
+	})
+	out := make([]models.MediaSubComponent, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, subs[key])
+	}
+	return out
+}
+
+// kbpsOrZero converts a bit rate string, and counts one that does not convert as no rate, after logging it.
+func kbpsOrZero(rate string) float64 {
+	if rate == "" {
+		return 0
+	}
+	kbps, err := pcfContext.ConvertBitRateToKbps(rate)
+	if err != nil {
+		logger.PolicyAuthorizationLog.Errorf("pcfContext ConvertBitRateToKbps error in updateQosInMedSubComps: %+v", err)
+		return 0
+	}
+	return kbps
+}
+
+// subCompDirections tells whether a sub component has a flow in the uplink and one in the downlink.
+func subCompDirections(subsComp *models.MediaSubComponent) (ul, dl bool) {
+	for _, flow := range subsComp.FDescs {
+		_, dir, err := flowDescFromN5toN7(flow)
+		if err != nil {
+			logger.PolicyAuthorizationLog.Errorf(
+				"flowDescFromN5toN7 error in updateQosInMedSubComps: %+v", err)
+		}
+		both := dir == models.FLOWDIRECTIONRM_BIDIRECTIONAL
+		ul = ul || both || dir == models.FLOWDIRECTIONRM_UPLINK
+		dl = dl || both || dir == models.FLOWDIRECTIONRM_DOWNLINK
+	}
+	return ul, dl
+}
+
+// mediaRates adds up the rates the sub components of a media component ask for in one direction, in Kbps.
+type mediaRates struct {
+	max float64
+	// compMax: a non-RTCP sub component takes the maximum bandwidth of the media component;
+	// compRtcp: an RTCP one takes 5% of it; media: there is a non-RTCP flow, which the minimum
+	// bandwidth of the media component is guaranteed to.
+	compMax, compRtcp, media bool
+}
+
+// add counts a sub component that has a flow in this direction, with its own maximum bandwidth, if any.
+func (r *mediaRates) add(subLevel string, rtcp bool) {
+	switch {
+	case subLevel != "":
+		r.max += kbpsOrZero(subLevel)
+	case rtcp:
+		r.compRtcp = true
+	default:
+		r.compMax = true
+	}
+	if !rtcp {
+		r.media = true
+	}
+}
+
+// total is the maximum and the minimum rate of the direction, given the maximum and minimum bandwidths of the
+// media component. They are the bandwidth of the media component as a whole (TS 29.513, clause 7.3.3: the
+// authorized QoS is per combination of service data flows "as described within a medComponents attribute"),
+// so each is counted once however many sub components fall back on it.
+func (r *mediaRates) total(compMax, compMin string) (maxBw, minBw float64) {
+	maxBw = r.max
+	if r.compMax {
+		maxBw += kbpsOrZero(compMax)
+	}
+	if r.compRtcp {
+		maxBw += 0.05 * kbpsOrZero(compMax)
+	}
+	if r.media {
+		minBw = kbpsOrZero(compMin)
+	}
+	return maxBw, minBw
+}
+
+// updateQosInMedSubComps sets the rates of the QoS data of the rule that carries all the sub components of a
+// media component, from what they ask for (TS 29.513, tables 7.3.3-1 and 7.3.3-2).
+//
+// The maximum bit rate of the rule is the sum of the maximum bandwidths of its sub components, so it has to be
+// worked out over every sub component and set once. Working it out one sub component at a time, each
+// overwriting the result of the one before, left the rule with the rate of whichever sub component came last,
+// and the order of the sub components is that of a map. A sub component's own maximum bandwidth counts once for
+// each direction it has a flow in; the media component's bandwidths count once for the media component.
+func updateQosInMedSubComps(qosData *models.QosData, comp *models.MediaComponent,
+	subsComps []models.MediaSubComponent,
 ) (updatedQosData models.QosData, ulExist, dlExist bool) {
 	updatedQosData = *qosData
 	if comp.GetFStatus() == models.FLOWSTATUS_REMOVED {
@@ -2016,99 +2493,29 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 		updatedQosData.SetMaxbrUl("")
 		return updatedQosData, false, false
 	}
-	maxBwUl := 0.0
-	maxBwDl := 0.0
-	minBwUl := 0.0
-	minBwDl := 0.0
-	for _, flow := range subsComp.FDescs {
-		_, dir, err := flowDescFromN5toN7(flow)
-		if err != nil {
-			logger.PolicyAuthorizationLog.Errorf(
-				"flowDescFromN5toN7 error in updateQosInMedSubComp: %+v", err)
+
+	// by flow number, so that the sums are added in the same order every time
+	ordered := slices.Clone(subsComps)
+	slices.SortStableFunc(ordered, func(x, y models.MediaSubComponent) int {
+		return cmp.Compare(x.FNum, y.FNum)
+	})
+
+	var ulRates, dlRates mediaRates
+	for i := range ordered {
+		subsComp := &ordered[i]
+		rtcp := subsComp.GetFlowUsage() == models.FLOWUSAGE_RTCP
+		ul, dl := subCompDirections(subsComp)
+		if ul {
+			ulExist = true
+			ulRates.add(subsComp.GetMarBwUl(), rtcp)
 		}
-		both := false
-		if dir == models.FLOWDIRECTIONRM_BIDIRECTIONAL {
-			both = true
-		}
-		if subsComp.GetFlowUsage() != models.FLOWUSAGE_RTCP {
-			// not RTCP
-			if both || dir == models.FLOWDIRECTIONRM_UPLINK {
-				ulExist = true
-				if comp.GetMarBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwUl += bwUl
-				}
-				if comp.GetMirBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					minBwUl += bwUl
-				}
-			}
-			if both || dir == models.FLOWDIRECTIONRM_DOWNLINK {
-				dlExist = true
-				if comp.GetMarBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwDl += bwDl
-				}
-				if comp.GetMirBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					minBwDl += bwDl
-				}
-			}
-		} else {
-			if both || dir == models.FLOWDIRECTIONRM_UPLINK {
-				ulExist = true
-				if subsComp.GetMarBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwUl += bwUl
-				} else if comp.GetMarBwUl() != "" {
-					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwUl += (0.05 * bwUl)
-				}
-			}
-			if both || dir == models.FLOWDIRECTIONRM_DOWNLINK {
-				dlExist = true
-				if subsComp.GetMarBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwDl += bwDl
-				} else if comp.GetMarBwDl() != "" {
-					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
-					if err != nil {
-						logger.PolicyAuthorizationLog.Errorf(
-							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
-					}
-					maxBwDl += (0.05 * bwDl)
-				}
-			}
+		if dl {
+			dlExist = true
+			dlRates.add(subsComp.GetMarBwDl(), rtcp)
 		}
 	}
+	maxBwUl, minBwUl := ulRates.total(comp.GetMarBwUl(), comp.GetMirBwUl())
+	maxBwDl, minBwDl := dlRates.total(comp.GetMarBwDl(), comp.GetMirBwDl())
 
 	// update Downlink MBR
 	if maxBwDl == 0.0 {
@@ -2122,54 +2529,419 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 	} else {
 		updatedQosData.SetMaxbrUl(pcfContext.ConvertBitRateToString(maxBwUl))
 	}
-	// if gbr == 0 then assign gbr = mbr
-	// update Downlink GBR
+	// A GBR that is not set takes the value of the MBR, when the rate is taken from the budget
+	// (DebitForAuthorizedQos).
 	if minBwDl != 0.0 {
 		updatedQosData.SetGbrDl(pcfContext.ConvertBitRateToString(minBwDl))
 	}
-	// update Uplink GBR
 	if minBwUl != 0.0 {
 		updatedQosData.SetGbrUl(pcfContext.ConvertBitRateToString(minBwUl))
 	}
 	return updatedQosData, ulExist, dlExist
 }
 
-func removeMediaComp(appSession *pcfContext.AppSessionData, compN string) {
-	idMaps := appSession.RelatedPccRuleIds
-	smPolicy := appSession.SmPolicyData
-	if idMaps != nil {
-		if appSession.AppSessionContext.AscReqData.Get().MedComponents == nil {
-			return
-		}
-		medComponents := *appSession.AppSessionContext.AscReqData.Get().MedComponents
-		comp, exist := medComponents[compN]
-		if !exist {
-			return
-		}
-		if comp.MedSubComps != nil {
-			medSubComps := *comp.MedSubComps
-			for fNum := range medSubComps {
-				key := fmt.Sprintf("%s-%s", compN, fNum)
-				pccRuleID := idMaps[key]
-				err := smPolicy.RemovePccRule(pccRuleID, nil)
-				if err != nil {
-					logger.PolicyAuthorizationLog.Warnln(err.Error())
-				}
-				delete(appSession.RelatedPccRuleIds, key)
-				delete(appSession.PccRuleIdMapToCompId, pccRuleID)
-			}
-		} else {
-			pccRuleID := idMaps[compN]
-			err := smPolicy.RemovePccRule(pccRuleID, nil)
-			if err != nil {
-				logger.PolicyAuthorizationLog.Warnln(err.Error())
-			}
-			delete(appSession.RelatedPccRuleIds, compN)
-			delete(appSession.PccRuleIdMapToCompId, pccRuleID)
-		}
-		delMedComponents := *appSession.AppSessionContext.AscReqData.Get().MedComponents
-		delete(delMedComponents, compN)
+// storeMediaComp records comp as the media component compN of the application session.
+func storeMediaComp(appSessCtx *models.AppSessionContext, compN string, comp models.MediaComponent) {
+	reqData := appSessCtx.AscReqData.Get()
+	if reqData == nil {
+		return
 	}
+	if !reqData.HasMedComponents() {
+		reqData.SetMedComponents(map[string]models.MediaComponent{})
+	}
+	reqData.GetMedComponents()[compN] = comp
+}
+
+// cloneAscReqData copies the request data of an application session as deep as a modification writes into
+// it: it deletes and adds media components, and sets the fields of the event subscription.
+func cloneAscReqData(d models.AppSessionContextReqData) models.AppSessionContextReqData {
+	if d.HasMedComponents() {
+		d.SetMedComponents(maps.Clone(d.GetMedComponents()))
+	}
+	if d.HasEvSubsc() {
+		d.SetEvSubsc(d.GetEvSubsc()) // a copy of the struct
+	}
+	return d
+}
+
+// snapshotAppSessionContext copies an application session context as deep as the handlers write into it, for
+// an answer that is marshalled once the session's lock is released. The caller holds the session's StateLock.
+func snapshotAppSessionContext(appSessCtx *models.AppSessionContext) *models.AppSessionContext {
+	if appSessCtx == nil {
+		return nil
+	}
+	snapshot := *appSessCtx
+	if reqData := appSessCtx.AscReqData.Get(); reqData != nil {
+		cloned := cloneAscReqData(*reqData)
+		snapshot.AscReqData = *models.NewNullableAppSessionContextReqData(&cloned)
+	}
+	// The getters return copies, which the setters keep.
+	if appSessCtx.HasAscRespData() {
+		snapshot.SetAscRespData(appSessCtx.GetAscRespData())
+	}
+	if appSessCtx.HasEvsNotif() {
+		snapshot.SetEvsNotif(appSessCtx.GetEvsNotif())
+	}
+	return &snapshot
+}
+
+// snapshotAppSessionForRollback returns a function that puts an application session, and the SM policy it is
+// bound to, back to what they are now. The caller holds the SM policy's PolicyMu across the snapshot and the
+// restore, which also guards the session's event subscription (see PolicyMu).
+//
+// Of the request data, only the fields a modification writes are saved and put back: its media components,
+// its traffic routing requirements and its event subscription. The others, such as the notification URI the
+// PCF reports the session's termination to, are only read once the session is created, and some of their
+// readers do not hold the lock; writing them back, even unchanged, would race with those readers.
+func snapshotAppSessionForRollback(appSession *pcfContext.AppSessionData) (restore func()) {
+	restorePolicy := appSession.SmPolicyData.SnapshotForRollback()
+	appSessCtx := appSession.AppSessionContext
+	related := maps.Clone(appSession.RelatedPccRuleIds)
+	byRule := maps.Clone(appSession.PccRuleIdMapToCompId)
+	events := maps.Clone(appSession.Events)
+	eventURI := appSession.EventUri
+	evsNotif := appSessCtx.EvsNotif
+	restoreReqData := snapshotModifiedReqData(appSessCtx.AscReqData.Get())
+	return func() {
+		restorePolicy()
+		appSession.RelatedPccRuleIds = maps.Clone(related)
+		appSession.PccRuleIdMapToCompId = maps.Clone(byRule)
+		appSession.Events = maps.Clone(events)
+		appSession.EventUri = eventURI
+		appSessCtx.EvsNotif = evsNotif
+		restoreReqData()
+	}
+}
+
+// snapshotModifiedReqData returns a function that puts back the fields of reqData that a modification of the
+// application session writes, and no other: the media components, which it deletes and adds, the traffic
+// routing requirements, which it replaces, and the event subscription, whose fields it sets. They are put back
+// into the struct the session holds, which is what its other readers have.
+func snapshotModifiedReqData(reqData *models.AppSessionContextReqData) (restore func()) {
+	if reqData == nil {
+		return func() {}
+	}
+	hadMedComps := reqData.HasMedComponents()
+	medComps := maps.Clone(reqData.GetMedComponents())
+	afRoutReq := reqData.AfRoutReq // replaced, never written through, so the pointer keeps the old value
+	var evSubsc *models.EventsSubscReqData
+	if reqData.HasEvSubsc() {
+		copied := reqData.GetEvSubsc()
+		evSubsc = &copied
+	}
+	return func() {
+		if hadMedComps {
+			reqData.SetMedComponents(maps.Clone(medComps))
+		} else {
+			reqData.MedComponents = nil
+		}
+		reqData.AfRoutReq = afRoutReq
+		if evSubsc != nil {
+			reqData.SetEvSubsc(*evSubsc)
+		} else {
+			reqData.EvSubsc = nil
+		}
+	}
+}
+
+// removeMediaComp removes media component compN from the application session: the rules installed for it, and
+// the component the session keeps. What it takes out of the decision is recorded in removed, for the SMF to be
+// told of (see RemovePccRule).
+//
+// It goes by what the installation recorded in RelatedPccRuleIds -- "medCompN" for a rule of the component as
+// a whole, "medCompN-fNum" for one of its sub components -- and not by the shape of the stored component: a
+// component kept with an empty map of sub components was installed as a whole, for its application, and
+// going by its sub components would leave that rule installed. Sub components that share a rule remove it
+// once, and a rule that another component or application session holds as well (see ruleHeldElsewhere) is
+// only let go of: it stays installed for them.
+//
+// It tells whether it changed a rule -- removed it, or let go of one that stays, whose QoS then becomes what
+// the others need -- of which the SMF is then to be told.
+func removeMediaComp(appSession *pcfContext.AppSessionData, compN string,
+	removed *models.SmPolicyDecision,
+) (changedRules bool) {
+	reqData := appSession.AppSessionContext.AscReqData.Get()
+	comp, exist := reqData.GetMedComponents()[compN]
+	if !exist {
+		return false
+	}
+	smPolicy := appSession.SmPolicyData
+	key := strconv.Itoa(int(comp.GetMedCompN()))
+	// Let go of every mapping of the component before deciding on any of its rules, so that one sub component
+	// does not count as holding the rule of another.
+	var released []string
+	for mapKey, pccRuleID := range appSession.RelatedPccRuleIds {
+		if mapKey != key && !strings.HasPrefix(mapKey, key+"-") {
+			continue
+		}
+		delete(appSession.RelatedPccRuleIds, mapKey)
+		if !slices.Contains(released, pccRuleID) {
+			released = append(released, pccRuleID)
+		}
+	}
+	slices.Sort(released)
+	for _, pccRuleID := range released {
+		if ruleHeldElsewhere(appSession, pccRuleID) {
+			// It stays for the others, with the rates they need rather than the ones this component did.
+			if rule, ok := smPolicy.PolicyDecision.GetPccRules()[pccRuleID]; ok {
+				if problem := reauthorizeSharedRule(smPolicy, rule, pendingMedia{}, nil); problem != nil {
+					logger.PolicyAuthorizationLog.Warnf("QoS of rule %s left as it was: %s", pccRuleID, problem.GetDetail())
+				}
+				changedRules = true
+			}
+			continue
+		}
+		delete(appSession.PccRuleIdMapToCompId, pccRuleID)
+		if err := smPolicy.RemovePccRule(pccRuleID, removed); err != nil {
+			logger.PolicyAuthorizationLog.Warnln(err.Error())
+			continue
+		}
+		changedRules = true
+	}
+	delete(reqData.GetMedComponents(), compN)
+	return changedRules
+}
+
+// mediaRules are the PCC rules media component compN of the application session is installed on, by
+// RelatedPccRuleIds (see removeMediaComp).
+func mediaRules(appSession *pcfContext.AppSessionData, compN string) []*models.PccRule {
+	comp, exist := appSession.AppSessionContext.AscReqData.Get().GetMedComponents()[compN]
+	if !exist {
+		return nil
+	}
+	key := strconv.Itoa(int(comp.GetMedCompN()))
+	var rules []*models.PccRule
+	for _, mapKey := range slices.Sorted(maps.Keys(appSession.RelatedPccRuleIds)) {
+		if mapKey != key && !strings.HasPrefix(mapKey, key+"-") {
+			continue
+		}
+		rule, ok := appSession.SmPolicyData.PolicyDecision.GetPccRules()[appSession.RelatedPccRuleIds[mapKey]]
+		if ok && !slices.Contains(rules, rule) {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
+}
+
+// qosDemand is what the media one holder of a PCC rule has it carry ask of its QoS: the rates, and the
+// directions they are asked in.
+type qosDemand struct {
+	qos    models.QosData
+	ul, dl bool
+}
+
+// mediaDemand is what a media component asks of QoS data with base's 5QI and ARP and no rates: through those of
+// its sub components given, if any, or as a whole.
+func mediaDemand(base models.QosData, comp *models.MediaComponent, subs []models.MediaSubComponent) qosDemand {
+	var d qosDemand
+	if len(subs) > 0 {
+		d.qos, d.ul, d.dl = updateQosInMedSubComps(&base, comp, subs)
+	} else {
+		d.qos, d.ul, d.dl = updateQosInMedComp(base, comp)
+	}
+	return d
+}
+
+// pendingMedia is media the procedure at hand installs rules for, which its application session does not record
+// yet: the components, and the rule each component or sub component ("medCompN", "medCompN-fNum") is on.
+type pendingMedia struct {
+	comps   map[string]models.MediaComponent
+	ruleIDs map[string]string
+}
+
+// ruleDemands are what the media every application session of the PDU session installed pccRuleID for ask of
+// its QoS, from the components the sessions keep, and what the pending media installed on it do.
+func ruleDemands(smPolicy *pcfContext.UeSmPolicyData, pccRuleID string, base models.QosData,
+	pending pendingMedia,
+) []qosDemand {
+	var demands []qosDemand
+	for _, appSessionID := range smPolicy.AppSessionIds() {
+		val, ok := pcfContext.PCF_Self().AppSessionPool.Load(appSessionID)
+		if !ok {
+			continue
+		}
+		appSession, ok := val.(*pcfContext.AppSessionData)
+		if !ok || appSession.AppSessionContext == nil {
+			continue
+		}
+		demands = append(demands, mediaDemands(appSession.AppSessionContext.AscReqData.Get().GetMedComponents(),
+			appSession.RelatedPccRuleIds, pccRuleID, base)...)
+	}
+	return append(demands, mediaDemands(pending.comps, pending.ruleIDs, pccRuleID, base)...)
+}
+
+// mediaDemands are what the media components comps ask of the QoS of pccRuleID, by ruleIDs, the rule each of
+// them or of their sub components is on: one demand for each component, of the sub components the rule
+// carries or of the component as a whole. A rule for an application ("appID-...") carries no media.
+//
+// The keys of ruleIDs are made of the "medCompN" and "fNum" attributes, so components and sub components are
+// found by those, not by their map keys: TS 29.514 has the maps keyed by them, but a consumer that keys them
+// otherwise must not have a holder's demand taken from another component, or left out.
+func mediaDemands(comps map[string]models.MediaComponent, ruleIDs map[string]string, pccRuleID string,
+	base models.QosData,
+) []qosDemand {
+	byMedCompN := mediaCompsByMedCompN(comps)
+	var demands []qosDemand
+	subsOf := make(map[string][]models.MediaSubComponent)
+	for _, key := range slices.Sorted(maps.Keys(ruleIDs)) {
+		if ruleIDs[key] != pccRuleID {
+			continue
+		}
+		compN, fNum, isSub := strings.Cut(key, "-")
+		comp, ok := byMedCompN[compN]
+		if !ok {
+			continue // not a media component
+		}
+		if !isSub {
+			demands = append(demands, mediaDemand(base, &comp, nil))
+			continue
+		}
+		if sub, ok := medSubCompByFNum(&comp, fNum); ok && sub.GetFStatus() != models.FLOWSTATUS_REMOVED {
+			subsOf[compN] = append(subsOf[compN], sub)
+		}
+	}
+	for _, compN := range slices.Sorted(maps.Keys(subsOf)) {
+		comp := byMedCompN[compN]
+		demands = append(demands, mediaDemand(base, &comp, subsOf[compN]))
+	}
+	return demands
+}
+
+// mediaCompsByMedCompN are the media components comps by their "medCompN" attribute, in the form the keys of
+// RelatedPccRuleIds give it. Of components with the same number, the first in medCompKeysInOrder is taken.
+func mediaCompsByMedCompN(comps map[string]models.MediaComponent) map[string]models.MediaComponent {
+	byMedCompN := make(map[string]models.MediaComponent, len(comps))
+	for _, key := range medCompKeysInOrder(comps, func(c models.MediaComponent) int32 { return c.MedCompN }) {
+		comp := comps[key]
+		medCompN := strconv.Itoa(int(comp.GetMedCompN()))
+		if _, taken := byMedCompN[medCompN]; !taken {
+			byMedCompN[medCompN] = comp
+		}
+	}
+	return byMedCompN
+}
+
+// medSubCompByFNum is the sub component of comp whose "fNum" attribute is fNum, in the form the keys of
+// RelatedPccRuleIds give it. Of sub components with the same number, the first in sortedMedSubComps is taken.
+func medSubCompByFNum(comp *models.MediaComponent, fNum string) (models.MediaSubComponent, bool) {
+	for _, sub := range sortedMedSubComps(comp) {
+		if strconv.Itoa(int(sub.GetFNum())) == fNum {
+			return sub, true
+		}
+	}
+	return models.MediaSubComponent{}, false
+}
+
+// reauthorizeSharedRule makes the QoS of a guaranteed bit rate PCC rule that is, or was, shared carry what its
+// holders need: in each direction, the largest maximum rate any of them asks, and the largest guarantee (see
+// addGuarantee) -- they share the very flows, which need the rate once, not once for each. pending is the media
+// the procedure at hand has already put on rules, and extra, if given, the demand of media about to be
+// installed on this one: no session records them yet. The budget gives back what the rule held and takes what
+// it now needs (see ReauthorizeSharedQos), so a holder that asks for more is refused with what the others have
+// left as it was, and one that lets go of the rule gives back what only it needed. A rule nobody holds is left
+// alone, for its caller to remove.
+func reauthorizeSharedRule(smPolicy *pcfContext.UeSmPolicyData, pccRule *models.PccRule, pending pendingMedia,
+	extra func(base models.QosData) qosDemand,
+) *models.ProblemDetails {
+	for _, qosID := range pccRule.GetRefQosData() {
+		installed, ok := smPolicy.PolicyDecision.GetQosDecs()[qosID]
+		if !ok || installed == nil || !pcfContext.IsStandardisedGbr5QI(installed.GetVar5qi()) {
+			continue
+		}
+		base := *installed
+		base.UnsetGbrUl()
+		base.UnsetGbrDl()
+		base.UnsetMaxbrUl()
+		base.UnsetMaxbrDl()
+		demands := ruleDemands(smPolicy, pccRule.GetPccRuleId(), base, pending)
+		if extra != nil {
+			demands = append(demands, extra(base))
+		}
+		if len(demands) == 0 {
+			continue
+		}
+		combined := base
+		var ul, dl pcfContext.SharedGuarantee
+		for _, d := range demands {
+			combined.SetMaxbrUl(largerRate(combined.GetMaxbrUl(), d.qos.GetMaxbrUl()))
+			combined.SetMaxbrDl(largerRate(combined.GetMaxbrDl(), d.qos.GetMaxbrDl()))
+			if d.ul {
+				ul.Asked = true
+				addGuarantee(&ul, d.qos.GetGbrUl(), d.qos.GetMaxbrUl())
+			}
+			if d.dl {
+				dl.Asked = true
+				addGuarantee(&dl, d.qos.GetGbrDl(), d.qos.GetMaxbrDl())
+			}
+		}
+		if combined.GetMaxbrUl() == "" {
+			combined.UnsetMaxbrUl()
+		}
+		if combined.GetMaxbrDl() == "" {
+			combined.UnsetMaxbrDl()
+		}
+		if err := smPolicy.ReauthorizeSharedQos(&combined, ul, dl); err != nil {
+			return util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+		}
+		smPolicy.PolicyDecision.GetQosDecs()[qosID] = &combined
+	}
+	return nil
+}
+
+// addGuarantee adds to g what one holder asks to be guaranteed in its direction: its guaranteed rate, or, when
+// it asks for none, its maximum rate, which a media without a guaranteed rate is guaranteed as far as the budget
+// goes (see DebitForAuthorizedQos).
+func addGuarantee(g *pcfContext.SharedGuarantee, gbr, maxbr string) {
+	if gbr != "" {
+		if kbps, err := pcfContext.ConvertBitRateToKbps(gbr); err == nil {
+			g.Explicit = max(g.Explicit, kbps)
+		}
+		return
+	}
+	if kbps, err := pcfContext.ConvertBitRateToKbps(maxbr); err == nil {
+		g.Implicit = max(g.Implicit, kbps)
+	}
+}
+
+// largerRate is the larger of two bit rates, either of which can be absent ("").
+func largerRate(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	aKbps, errA := pcfContext.ConvertBitRateToKbps(a)
+	bKbps, errB := pcfContext.ConvertBitRateToKbps(b)
+	if errA != nil || (errB == nil && bKbps > aKbps) {
+		return b
+	}
+	return a
+}
+
+// ruleHeldElsewhere tells whether a PCC rule appSession lets go of is still installed for something else: for
+// another of its media components, or for another application session of the PDU session, which can be given
+// the very rule (an AF's sessions with the same flows, or the same application identifier, share it). Such a
+// rule stays, with the guaranteed rate it took once, until the last of them lets go of it. The caller holds
+// the PDU session's PolicyMu, under which every application session's mappings are written.
+func ruleHeldElsewhere(appSession *pcfContext.AppSessionData, pccRuleID string) bool {
+	if slices.Contains(slices.Collect(maps.Values(appSession.RelatedPccRuleIds)), pccRuleID) {
+		return true
+	}
+	for _, appSessionID := range appSession.SmPolicyData.AppSessionIds() {
+		val, ok := pcfContext.PCF_Self().AppSessionPool.Load(appSessionID)
+		if !ok {
+			continue
+		}
+		other, ok := val.(*pcfContext.AppSessionData)
+		if !ok || other == appSession {
+			continue
+		}
+		if slices.Contains(slices.Collect(maps.Values(other.RelatedPccRuleIds)), pccRuleID) {
+			return true
+		}
+	}
+	return false
 }
 
 // func removeMediaSubComp(appSession *pcfContext.AppSessionData, compN, fNum string) {
@@ -2190,18 +2962,6 @@ func removeMediaComp(appSession *pcfContext.AppSessionData, compN string) {
 // 	}
 // 	return
 // }
-
-func threshRmToThresh(threshrm *models.UsageThresholdRm) *models.UsageThreshold {
-	if threshrm == nil {
-		return nil
-	}
-	usageThreshold := models.NewUsageThreshold()
-	usageThreshold.SetDuration(*threshrm.Duration.Get())
-	usageThreshold.SetTotalVolume(*threshrm.TotalVolume.Get())
-	usageThreshold.SetDownlinkVolume(*threshrm.DownlinkVolume.Get())
-	usageThreshold.SetUplinkVolume(*threshrm.UplinkVolume.Get())
-	return usageThreshold
-}
 
 func extractUmData(umID string, eventSubs map[models.AfEventPcf]models.AfNotifMethod,
 	threshold *models.UsageThreshold,
