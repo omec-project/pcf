@@ -35,3 +35,24 @@ func TestInitPcfContext_InvalidSupportedFeatureFallsBackToEmpty(t *testing.T) {
 		t.Fatalf("expected empty supported feature, got %q", got)
 	}
 }
+
+// The startup warning covers a configured MCPTT-Preemption without its dependencies however the
+// string is written, odd length included, and only then.
+func TestIncompleteMCPTTPreemption(t *testing.T) {
+	testCases := []struct {
+		suppFeat string
+		want     bool
+	}{
+		{suppFeat: "800", want: true},
+		{suppFeat: "900", want: true},
+		{suppFeat: "d00", want: false},
+		{suppFeat: "0d00", want: false},
+		{suppFeat: "500", want: false},
+		{suppFeat: "", want: false},
+	}
+	for _, tc := range testCases {
+		if got := incompleteMCPTTPreemption(tc.suppFeat); got != tc.want {
+			t.Errorf("incompleteMCPTTPreemption(%q) = %v, want %v", tc.suppFeat, got, tc.want)
+		}
+	}
+}

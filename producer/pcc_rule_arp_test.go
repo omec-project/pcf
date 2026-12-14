@@ -5,6 +5,7 @@ package producer
 
 import (
 	"math"
+	"path"
 	"testing"
 
 	"github.com/omec-project/openapi/v2/models"
@@ -17,9 +18,11 @@ import (
 // application session, the IMS media sub components, and a UE-initiated resource request.
 
 const (
-	testArpUeIpv4    = "10.45.0.77"
-	testArpAfAppId   = "arp-app"
-	mcpttPreemptOnly = "0800" // feature 12, MCPTT-Preemption (TS 29.514 table 5.8-1)
+	testArpUeIpv4  = "10.45.0.77"
+	testArpAfAppId = "arp-app"
+	// features 9, 11 and 12: MCPTT-Preemption with the MCPTT and PrioritySharing features it requires
+	// (TS 29.514 table 5.8-1)
+	mcpttPreemption = "0d00"
 )
 
 func arpOf(priority int32, preemptCap models.PreemptionCapability, preemptVuln models.PreemptionVulnerability) *models.Arp {
@@ -64,6 +67,13 @@ func arpSession(t *testing.T) *pcfContext.UeSmPolicyData {
 	return smPolicy
 }
 
+// withMcpttPreemption has the PCF support "MCPTT-Preemption" on Npcf_PolicyAuthorization for the
+// duration of the test.
+func withMcpttPreemption(t *testing.T) {
+	t.Helper()
+	withPolicyAuthorizationFeatures(t, mcpttPreemption)
+}
+
 // withPolicyAuthorizationFeatures has the PCF support suppFeat on Npcf_PolicyAuthorization for the
 // duration of the test.
 func withPolicyAuthorizationFeatures(t *testing.T, suppFeat string) {
@@ -99,6 +109,14 @@ func suggestingPreemption() models.MediaComponent {
 // component and the features the AF asks for, and returns the ARP of the PCC rule it installed.
 func postAppSession(t *testing.T, smPolicy *pcfContext.UeSmPolicyData, medComp models.MediaComponent, suppFeat string) models.Arp {
 	t.Helper()
+	createAppSession(t, medComp, suppFeat)
+	return ruleArp(t, smPolicy, testArpAfAppId)
+}
+
+// createAppSession creates an application session on arpSession's UE address with the media
+// component and the features the AF asks for, and returns its identifier.
+func createAppSession(t *testing.T, medComp models.MediaComponent, suppFeat string) string {
+	t.Helper()
 	reqData := models.NewAppSessionContextReqData(testAfNotifyURI, suppFeat)
 	reqData.SetNotifUri(testAfNotifyURI)
 	reqData.SetSuppFeat(suppFeat)
@@ -111,17 +129,9 @@ func postAppSession(t *testing.T, smPolicy *pcfContext.UeSmPolicyData, medComp m
 	if problem != nil {
 		t.Fatalf("unexpected problem details: %+v", problem)
 	}
-	t.Cleanup(func() { pcfContext.PCF_Self().AppSessionPool.Delete(lastPathSegment(location)) })
-	return ruleArp(t, smPolicy, testArpAfAppId)
-}
-
-func lastPathSegment(uri string) string {
-	for i := len(uri) - 1; i >= 0; i-- {
-		if uri[i] == '/' {
-			return uri[i+1:]
-		}
-	}
-	return uri
+	id := path.Base(location)
+	t.Cleanup(func() { pcfContext.PCF_Self().AppSessionPool.Delete(id) })
+	return id
 }
 
 // ruleArp returns the ARP of the QoS data of the PCC rule for appID.
@@ -178,9 +188,9 @@ func TestPostAppSessionRuleTakesTheAuthorizedArp(t *testing.T) {
 // With MCPTT-Preemption negotiated, the suggested pre-emption values replace the authorized ones
 // and the priority level stays the authorized one (TS 29.514 clause 4.2.2.21).
 func TestPostAppSessionRuleTakesTheSuggestedPreemptionWithTheFeature(t *testing.T) {
-	withPolicyAuthorizationFeatures(t, mcpttPreemptOnly)
+	withMcpttPreemption(t)
 	smPolicy := arpSession(t)
-	assertArp(t, postAppSession(t, smPolicy, suggestingPreemption(), mcpttPreemptOnly),
+	assertArp(t, postAppSession(t, smPolicy, suggestingPreemption(), mcpttPreemption),
 		arpOf(3, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE))
 }
 
@@ -213,7 +223,7 @@ func TestModAppSessionRuleTakesTheAuthorizedArp(t *testing.T) {
 
 func TestModAppSessionRuleTakesTheSuggestedPreemptionWithTheFeature(t *testing.T) {
 	smPolicy := arpSession(t)
-	assertArp(t, modifyAppSession(t, smPolicy, "app-arp-mod-2", "arp-mod-app", mcpttPreemptOnly),
+	assertArp(t, modifyAppSession(t, smPolicy, "app-arp-mod-2", "arp-mod-app", mcpttPreemption),
 		arpOf(3, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE))
 }
 
@@ -231,7 +241,7 @@ func TestCombinedMediaSubComponentsArp(t *testing.T) {
 		},
 		{
 			name:     "suggested pre-emption with the feature",
-			suppFeat: mcpttPreemptOnly,
+			suppFeat: mcpttPreemption,
 			want:     arpOf(8, models.PREEMPTIONCAPABILITY_NOT_PREEMPT, models.PREEMPTIONVULNERABILITY_PREEMPTABLE),
 		},
 	}
@@ -244,7 +254,7 @@ func TestCombinedMediaSubComponentsArp(t *testing.T) {
 			medComp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
 			subs := []models.MediaSubComponent{rtpFlow(1, "5000", "")}
 			rule, problem := handleCombinedMediaSubComponents(smPolicy, medComp, subs, 1, flowInfosOf(t, subs), 0,
-				pendingMedia{}, tc.suppFeat)
+				pendingMedia{suppFeat: tc.suppFeat})
 			if problem != nil {
 				t.Fatalf("unexpected problem details: %+v", problem)
 			}
@@ -274,4 +284,166 @@ func TestUeInitiatedRuleTakesTheAuthorizedArp(t *testing.T) {
 	for _, rule := range rules {
 		assertArp(t, qosArp(t, smPolicy, rule), authorizedArp)
 	}
+}
+
+// plainMedia is a media component for testArpAfAppId of medType that suggests no pre-emption.
+func plainMedia(medType models.MediaType) models.MediaComponent {
+	medComp := models.NewMediaComponent(1)
+	medComp.SetAfAppId(testArpAfAppId)
+	medComp.SetMedType(medType)
+	return *medComp
+}
+
+// A PCC rule application sessions share has the ARP its current holders need (T1 of PR #455): a holder
+// that joins it with a suggested pre-emption has it counted, and when that holder goes, the rule
+// returns to the ARP it has without it. This holds for a non-GBR rule, which has no rates to
+// reauthorize, as for a GBR one.
+func TestSharedRuleArpFollowsItsHolders(t *testing.T) {
+	suggested := arpOf(3, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+	for _, medType := range []models.MediaType{models.MEDIATYPE_DATA, models.MEDIATYPE_AUDIO} {
+		t.Run(string(medType), func(t *testing.T) {
+			t.Run("a suggesting holder joins and leaves", func(t *testing.T) {
+				withMcpttPreemption(t)
+				smPolicy := arpSession(t)
+				createAppSession(t, plainMedia(medType), mcpttPreemption)
+				assertArp(t, ruleArp(t, smPolicy, testArpAfAppId), authorizedArp)
+
+				suggesting := suggestingPreemption()
+				suggesting.SetMedType(medType)
+				joined := createAppSession(t, suggesting, mcpttPreemption)
+				assertArp(t, ruleArp(t, smPolicy, testArpAfAppId), suggested)
+
+				if problem := DeleteAppSessionContextProcedure(joined, nil); problem != nil {
+					t.Fatalf("unexpected problem details: %+v", problem)
+				}
+				assertArp(t, ruleArp(t, smPolicy, testArpAfAppId), authorizedArp)
+			})
+			t.Run("the suggesting holder that installed the rule leaves", func(t *testing.T) {
+				withMcpttPreemption(t)
+				smPolicy := arpSession(t)
+				suggesting := suggestingPreemption()
+				suggesting.SetMedType(medType)
+				installer := createAppSession(t, suggesting, mcpttPreemption)
+				createAppSession(t, plainMedia(medType), mcpttPreemption)
+				assertArp(t, ruleArp(t, smPolicy, testArpAfAppId), suggested)
+
+				if problem := DeleteAppSessionContextProcedure(installer, nil); problem != nil {
+					t.Fatalf("unexpected problem details: %+v", problem)
+				}
+				assertArp(t, ruleArp(t, smPolicy, testArpAfAppId), authorizedArp)
+			})
+			t.Run("a holder without the feature has its suggestion left out", func(t *testing.T) {
+				withMcpttPreemption(t)
+				smPolicy := arpSession(t)
+				createAppSession(t, plainMedia(medType), mcpttPreemption)
+				suggesting := suggestingPreemption()
+				suggesting.SetMedType(medType)
+				createAppSession(t, suggesting, "")
+				assertArp(t, ruleArp(t, smPolicy, testArpAfAppId), authorizedArp)
+			})
+		})
+	}
+}
+
+// Holders that suggest different pre-emption values share the most protective: the rule may pre-empt
+// if any holder's may, and is not pre-emptable if any holder's is not. A holder that suggests nothing
+// counts with the ARP the rule has without suggestions.
+func TestCombineHolderArps(t *testing.T) {
+	base := *arpOf(6, models.PREEMPTIONCAPABILITY_NOT_PREEMPT, models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	mayPreempt, notPreempt := models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONCAPABILITY_NOT_PREEMPT
+	preemptable, notPreemptable := models.PREEMPTIONVULNERABILITY_PREEMPTABLE, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE
+
+	testCases := []struct {
+		name    string
+		base    models.Arp
+		demands []qosDemand
+		want    *models.Arp
+	}{
+		{
+			name: "no holders",
+			base: base,
+			want: &base,
+		},
+		{
+			name:    "one holder without a suggestion",
+			base:    base,
+			demands: []qosDemand{{}},
+			want:    &base,
+		},
+		{
+			name: "conflicting suggestions",
+			base: base,
+			demands: []qosDemand{
+				{preemptCap: &mayPreempt, preemptVuln: &preemptable},
+				{preemptCap: &notPreempt, preemptVuln: &notPreemptable},
+			},
+			want: arpOf(6, mayPreempt, notPreemptable),
+		},
+		{
+			name: "a holder without a suggestion keeps the base's protection",
+			base: *arpOf(8, mayPreempt, notPreemptable),
+			demands: []qosDemand{
+				{preemptCap: &notPreempt, preemptVuln: &preemptable},
+				{},
+			},
+			want: arpOf(8, mayPreempt, notPreemptable),
+		},
+		{
+			name:    "a single holder's suggestion replaces the base's",
+			base:    *arpOf(8, mayPreempt, notPreemptable),
+			demands: []qosDemand{{preemptCap: &notPreempt, preemptVuln: &preemptable}},
+			want:    arpOf(8, notPreempt, preemptable),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := combineHolderArps(tc.base, tc.demands)
+			assertArp(t, got, tc.want)
+		})
+	}
+}
+
+// createRoutingSession creates an application session on arpSession's UE address that has no media and
+// asks only for the traffic routing of testArpAfAppId, and returns its identifier.
+func createRoutingSession(t *testing.T, suppFeat string) string {
+	t.Helper()
+	reqData := models.NewAppSessionContextReqData(testAfNotifyURI, suppFeat)
+	reqData.SetNotifUri(testAfNotifyURI)
+	reqData.SetSuppFeat(suppFeat)
+	reqData.SetUeIpv4(testArpUeIpv4)
+	reqData.SetAfAppId(testArpAfAppId)
+	reqData.SetDnn("internet") // a routing requirement names the DNN, the one establishedSession has
+	routeReq := models.NewAfRoutingRequirement()
+	routeReq.SetRouteToLocs([]models.RouteToLocation{*models.NewRouteToLocation("dnai-1")})
+	reqData.SetAfRoutReq(*routeReq)
+	appSessCtx := models.NewAppSessionContext()
+	appSessCtx.AscReqData = *models.NewNullableAppSessionContextReqData(reqData)
+
+	_, location, problem := postAppSessCtxProcedure(appSessCtx)
+	if problem != nil {
+		t.Fatalf("unexpected problem details: %+v", problem)
+	}
+	id := path.Base(location)
+	t.Cleanup(func() { pcfContext.PCF_Self().AppSessionPool.Delete(id) })
+	return id
+}
+
+// A rule the last media holder leaves while an application session still holds it for its traffic
+// routing ("appID-...") stays, and returns to the ARP it has without suggestions: the routing holder
+// suggests no pre-emption, so the departed holder's must not stay installed (T1 of the second review of
+// PR #455).
+func TestRuleLeftToTrafficRoutingReturnsToItsBaseArp(t *testing.T) {
+	const withTrafficRouting = "0d01" // MCPTT-Preemption with what it requires, and InfluenceOnTrafficRouting (1)
+	withPolicyAuthorizationFeatures(t, withTrafficRouting)
+	smPolicy := arpSession(t)
+
+	media := createAppSession(t, suggestingPreemption(), withTrafficRouting)
+	createRoutingSession(t, withTrafficRouting)
+	assertArp(t, ruleArp(t, smPolicy, testArpAfAppId),
+		arpOf(3, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE))
+
+	if problem := DeleteAppSessionContextProcedure(media, nil); problem != nil {
+		t.Fatalf("unexpected problem details: %+v", problem)
+	}
+	assertArp(t, ruleArp(t, smPolicy, testArpAfAppId), authorizedArp)
 }

@@ -256,10 +256,6 @@ func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.Medi
 	return medComp
 }
 
-// mcpttPreemptionFeature is the number of the "MCPTT-Preemption" feature of the
-// Npcf_PolicyAuthorization service (TS 29.514 clause 5.8, table 5.8-1).
-const mcpttPreemptionFeature = 12
-
 // resolvePolicyArp returns a copy of the ARP that new PCC rules of smPolicy start from. TS 29.513
 // clause 7.3.3 table 7.3.3-2 has the ARP of a PCC rule "as defined by operator specific algorithm"
 // when an operator policy exists, so the ARP of the default QoS the PCF authorized for the session,
@@ -289,18 +285,78 @@ func resolvePolicyArp(smPolicy *pcfContext.UeSmPolicyData) *models.Arp {
 // applyMediaComponentPreemption sets on arp the pre-emption capability and vulnerability that
 // medComp suggests, if any, and returns arp. The suggestion belongs to the "MCPTT-Preemption"
 // feature (TS 29.514 clause 4.2.2.21), so it is applied only when suppFeat, the features
-// negotiated for the application session, include that feature; otherwise arp is left as it is.
+// negotiated for the application session, support it (see suggestedPreemption); otherwise arp is
+// left as it is.
 func applyMediaComponentPreemption(arp *models.Arp, medComp *models.MediaComponent, suppFeat string) *models.Arp {
-	if arp == nil || medComp == nil || !util.CheckSuppFeat(suppFeat, mcpttPreemptionFeature) {
-		return arp
+	if arp == nil {
+		return nil
 	}
-	if preemptCap, ok := medComp.GetPreemptCapOk(); ok {
+	preemptCap, preemptVuln := suggestedPreemption(medComp, suppFeat)
+	if preemptCap != nil {
 		arp.SetPreemptCap(*preemptCap)
 	}
-	if preemptVuln, ok := medComp.GetPreemptVulnOk(); ok {
+	if preemptVuln != nil {
 		arp.SetPreemptVuln(*preemptVuln)
 	}
 	return arp
+}
+
+// suggestedPreemption returns the pre-emption capability and vulnerability medComp suggests, each nil
+// when it suggests none or when suppFeat, the features negotiated for its application session, do not
+// support "MCPTT-Preemption" (TS 29.514 clause 4.2.2.21) together with the MCPTT and PrioritySharing
+// features it requires (see util.CheckMCPTTPreemption).
+func suggestedPreemption(medComp *models.MediaComponent, suppFeat string) (*models.PreemptionCapability, *models.PreemptionVulnerability) {
+	if medComp == nil || !util.CheckMCPTTPreemption(suppFeat) {
+		return nil, nil
+	}
+	preemptCap, _ := medComp.GetPreemptCapOk()
+	preemptVuln, _ := medComp.GetPreemptVulnOk()
+	return preemptCap, preemptVuln
+}
+
+// newRuleQosData creates the QoS data of a new PCC rule for medComp: base, the ARP the rule has
+// whatever its holders suggest, is recorded for the session (see reauthorizeSharedRule), and the QoS
+// data takes it with the pre-emption medComp suggests applied.
+func newRuleQosData(smPolicy *pcfContext.UeSmPolicyData, id, var5qi int32, base *models.Arp,
+	medComp *models.MediaComponent, suppFeat string,
+) models.QosData {
+	qosData := util.CreateQosData(id, var5qi, base)
+	smPolicy.SetBaseArp(qosData.GetQosId(), qosData.GetArp())
+	qosData.SetArp(*applyMediaComponentPreemption(util.CopyArp(base), medComp, suppFeat))
+	return qosData
+}
+
+// combineHolderArps is the ARP of QoS data shared by holders whose suggested pre-emption is in demands:
+// the priority level of base, and the pre-emption that protects every holder's media most. Each holder's
+// own ARP is base with what it suggests applied, as when it installed the rule alone; the rule may
+// pre-empt if any holder's may, and is not pre-emptable if any holder's is not. TS 29.513 clause 7.3.3
+// table 7.3.3-2 leaves the ARP of a PCC rule to operator policy.
+func combineHolderArps(base models.Arp, demands []qosDemand) models.Arp {
+	combined := *util.CopyArp(&base)
+	if len(demands) == 0 {
+		return combined
+	}
+	mayPreempt, notPreemptable := false, false
+	for _, d := range demands {
+		preemptCap, preemptVuln := base.GetPreemptCap(), base.GetPreemptVuln()
+		if d.preemptCap != nil {
+			preemptCap = *d.preemptCap
+		}
+		if d.preemptVuln != nil {
+			preemptVuln = *d.preemptVuln
+		}
+		mayPreempt = mayPreempt || preemptCap == models.PREEMPTIONCAPABILITY_MAY_PREEMPT
+		notPreemptable = notPreemptable || preemptVuln == models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE
+	}
+	combined.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
+	if mayPreempt {
+		combined.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
+	}
+	combined.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	if notPreemptable {
+		combined.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+	}
+	return combined
 }
 
 // transferMedSubCompsRm converts the sub components of a media component of a modification. A sub component
@@ -565,7 +621,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 					}
 				}
 				if tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, &medComp, medSubCompsList, var5qi, allFlowInfos, 0,
-					pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds}, nSuppFeat); problemDetail != nil {
+					pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds, suppFeat: nSuppFeat}); problemDetail != nil {
 					return nil, "", problemDetail
 				} else {
 					pccRule = tempPccRule
@@ -604,8 +660,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 				pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, maxPrecedence+1, nil, appID)
 
 				// Set QoS Data: the policy's ARP with the pre-emption the media component suggests
-				arp := applyMediaComponentPreemption(resolvePolicyArp(smPolicy), &medComp, nSuppFeat)
-				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, arp)
+				qosData := newRuleQosData(smPolicy, smPolicy.PccRuleIdGenarator, var5qi, resolvePolicyArp(smPolicy), &medComp, nSuppFeat)
 				logger.PolicyAuthorizationLog.Debugf("created QoS Data with QosID: %s, 5QI: %d, ARP: %d", qosData.GetQosId(), qosData.GetVar5qi(), qosData.Arp.GetPriorityLevel())
 
 				if pcfContext.IsStandardisedGbr5QI(var5qi) {
@@ -629,8 +684,8 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 				pccRule = existingPccRule
 				logger.PolicyAuthorizationLog.Debugf("found existing PCC Rule for AppID: %s, RuleID: %s", appID, pccRule.GetPccRuleId())
 				// The rule now carries this media too: see reauthorizeSharedRule.
-				if problemDetails := reauthorizeSharedRule(smPolicy, pccRule, pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds},
-					func(base models.QosData) qosDemand { return mediaDemand(base, &medComp, nil) }); problemDetails != nil {
+				if problemDetails := reauthorizeSharedRule(smPolicy, pccRule, pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds, suppFeat: nSuppFeat},
+					func(base models.QosData) qosDemand { return mediaDemand(base, &medComp, nil, nSuppFeat) }); problemDetails != nil {
 					return nil, "", problemDetails
 				}
 			}
@@ -856,7 +911,6 @@ func handleCombinedMediaSubComponents(
 	flowInfos []models.FlowInformation,
 	precedence int32,
 	pending pendingMedia,
-	suppFeat string,
 ) (*models.PccRule, *models.ProblemDetails) {
 	/* //Below section used for debug purpose
 	// Print all existing PCC Rule IDs before creating new ones
@@ -907,14 +961,14 @@ func handleCombinedMediaSubComponents(
 		pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, precedence, nil, "")
 		logger.PolicyAuthorizationLog.Infof("created new PCC Rule ID [%s]", pccRule.GetPccRuleId())
 		// The ARP of a media flow described by sub components: priority level 8, may pre-empt and is
-		// not pre-emptable, unless the media component suggests its own pre-emption values and suppFeat,
-		// the features negotiated for the application session, include "MCPTT-Preemption"
+		// not pre-emptable, unless the media component suggests its own pre-emption values and the
+		// features negotiated for the application session include "MCPTT-Preemption"
 		// (TS 29.514 clause 4.2.2.21).
 		arp := models.NewArpWithDefaults()
 		arp.SetPriorityLevel(8)
 		arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
 		arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
-		qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, applyMediaComponentPreemption(arp, medComp, suppFeat))
+		qosData := newRuleQosData(smPolicy, smPolicy.PccRuleIdGenarator, var5qi, arp, medComp, pending.suppFeat)
 		logger.PolicyAuthorizationLog.Infof("created QosData ID [%s] (5QI=%d)", qosData.GetQosId(), var5qi)
 
 		// For a GBR flow, update QoS according to MediaSubComponents
@@ -992,7 +1046,7 @@ func handleCombinedMediaSubComponents(
 			}
 		}
 		if problemDetails := reauthorizeSharedRule(smPolicy, pccRule, pending, func(base models.QosData) qosDemand {
-			return mediaDemand(base, medComp, active)
+			return mediaDemand(base, medComp, active, pending.suppFeat)
 		}); problemDetails != nil {
 			return nil, problemDetails
 		}
@@ -1451,7 +1505,10 @@ func ModAppSessionContextProcedure(appSessID string,
 			// installed.
 			storeMediaComp(appSessCtx, compN, *medComp)
 			// What this modification has reinstalled so far, which the session records only once it is done.
-			pending := pendingMedia{comps: appSessCtx.AscReqData.Get().GetMedComponents(), ruleIDs: relatedPccRuleIds}
+			pending := pendingMedia{
+				comps: appSessCtx.AscReqData.Get().GetMedComponents(), ruleIDs: relatedPccRuleIds,
+				suppFeat: appSessCtx.AscRespData.GetSuppFeat(),
+			}
 			// modify MediaComp(remove and reinstall again)
 			var pccRule *models.PccRule
 			var appID string
@@ -1478,7 +1535,7 @@ func ModAppSessionContextProcedure(appSessID string,
 					medSubCompsList = append(medSubCompsList, medSubComp)
 				}
 				tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, medComp,
-					medSubCompsList, var5qi, allFlowInfos, precedenceFor(compN), pending, appSessCtx.AscRespData.GetSuppFeat())
+					medSubCompsList, var5qi, allFlowInfos, precedenceFor(compN), pending)
 				if problemDetail != nil {
 					return problemDetail, nil
 				}
@@ -1506,8 +1563,7 @@ func ModAppSessionContextProcedure(appSessID string,
 			if !found { // create new pcc rule
 				pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, precedenceFor(compN), nil, appID)
 				// Set QoS Data: the policy's ARP with the pre-emption the media component suggests
-				arp := applyMediaComponentPreemption(resolvePolicyArp(smPolicy), medComp, appSessCtx.AscRespData.GetSuppFeat())
-				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, arp)
+				qosData := newRuleQosData(smPolicy, smPolicy.PccRuleIdGenarator, var5qi, resolvePolicyArp(smPolicy), medComp, pending.suppFeat)
 				if pcfContext.IsStandardisedGbr5QI(var5qi) {
 					// update Qos Data according to request BitRate
 					var ul, dl bool
@@ -1522,7 +1578,7 @@ func ModAppSessionContextProcedure(appSessID string,
 				pccRule = existingPccRule
 				// The rule now carries this media too: see reauthorizeSharedRule.
 				if problemDetail := reauthorizeSharedRule(smPolicy, pccRule, pending, func(base models.QosData) qosDemand {
-					return mediaDemand(base, medComp, nil)
+					return mediaDemand(base, medComp, nil, pending.suppFeat)
 				}); problemDetail != nil {
 					return problemDetail, nil
 				}
@@ -2781,29 +2837,35 @@ func mediaRules(appSession *pcfContext.AppSessionData, compN string) []*models.P
 }
 
 // qosDemand is what the media one holder of a PCC rule has it carry ask of its QoS: the rates, and the
-// directions they are asked in.
+// directions they are asked in, and the pre-emption it suggests, if any (see suggestedPreemption).
 type qosDemand struct {
-	qos    models.QosData
-	ul, dl bool
+	qos         models.QosData
+	ul, dl      bool
+	preemptCap  *models.PreemptionCapability
+	preemptVuln *models.PreemptionVulnerability
 }
 
 // mediaDemand is what a media component asks of QoS data with base's 5QI and ARP and no rates: through those of
-// its sub components given, if any, or as a whole.
-func mediaDemand(base models.QosData, comp *models.MediaComponent, subs []models.MediaSubComponent) qosDemand {
+// its sub components given, if any, or as a whole. suppFeat are the features negotiated for its application
+// session, which decide whether the pre-emption it suggests counts.
+func mediaDemand(base models.QosData, comp *models.MediaComponent, subs []models.MediaSubComponent, suppFeat string) qosDemand {
 	var d qosDemand
 	if len(subs) > 0 {
 		d.qos, d.ul, d.dl = updateQosInMedSubComps(&base, comp, subs)
 	} else {
 		d.qos, d.ul, d.dl = updateQosInMedComp(base, comp)
 	}
+	d.preemptCap, d.preemptVuln = suggestedPreemption(comp, suppFeat)
 	return d
 }
 
 // pendingMedia is media the procedure at hand installs rules for, which its application session does not record
-// yet: the components, and the rule each component or sub component ("medCompN", "medCompN-fNum") is on.
+// yet: the components, the rule each component or sub component ("medCompN", "medCompN-fNum") is on, and the
+// features negotiated for that application session.
 type pendingMedia struct {
-	comps   map[string]models.MediaComponent
-	ruleIDs map[string]string
+	comps    map[string]models.MediaComponent
+	ruleIDs  map[string]string
+	suppFeat string
 }
 
 // ruleDemands are what the media every application session of the PDU session installed pccRuleID for ask of
@@ -2822,9 +2884,9 @@ func ruleDemands(smPolicy *pcfContext.UeSmPolicyData, pccRuleID string, base mod
 			continue
 		}
 		demands = append(demands, mediaDemands(appSession.AppSessionContext.AscReqData.Get().GetMedComponents(),
-			appSession.RelatedPccRuleIds, pccRuleID, base)...)
+			appSession.RelatedPccRuleIds, pccRuleID, base, appSession.AppSessionContext.AscRespData.GetSuppFeat())...)
 	}
-	return append(demands, mediaDemands(pending.comps, pending.ruleIDs, pccRuleID, base)...)
+	return append(demands, mediaDemands(pending.comps, pending.ruleIDs, pccRuleID, base, pending.suppFeat)...)
 }
 
 // mediaDemands are what the media components comps ask of the QoS of pccRuleID, by ruleIDs, the rule each of
@@ -2835,7 +2897,7 @@ func ruleDemands(smPolicy *pcfContext.UeSmPolicyData, pccRuleID string, base mod
 // found by those, not by their map keys: TS 29.514 has the maps keyed by them, but a consumer that keys them
 // otherwise must not have a holder's demand taken from another component, or left out.
 func mediaDemands(comps map[string]models.MediaComponent, ruleIDs map[string]string, pccRuleID string,
-	base models.QosData,
+	base models.QosData, suppFeat string,
 ) []qosDemand {
 	byMedCompN := mediaCompsByMedCompN(comps)
 	var demands []qosDemand
@@ -2850,7 +2912,7 @@ func mediaDemands(comps map[string]models.MediaComponent, ruleIDs map[string]str
 			continue // not a media component
 		}
 		if !isSub {
-			demands = append(demands, mediaDemand(base, &comp, nil))
+			demands = append(demands, mediaDemand(base, &comp, nil, suppFeat))
 			continue
 		}
 		if sub, ok := medSubCompByFNum(&comp, fNum); ok && sub.GetFStatus() != models.FLOWSTATUS_REMOVED {
@@ -2859,7 +2921,7 @@ func mediaDemands(comps map[string]models.MediaComponent, ruleIDs map[string]str
 	}
 	for _, compN := range slices.Sorted(maps.Keys(subsOf)) {
 		comp := byMedCompN[compN]
-		demands = append(demands, mediaDemand(base, &comp, subsOf[compN]))
+		demands = append(demands, mediaDemand(base, &comp, subsOf[compN], suppFeat))
 	}
 	return demands
 }
@@ -2895,15 +2957,30 @@ func medSubCompByFNum(comp *models.MediaComponent, fNum string) (models.MediaSub
 // the procedure at hand has already put on rules, and extra, if given, the demand of media about to be
 // installed on this one: no session records them yet. The budget gives back what the rule held and takes what
 // it now needs (see ReauthorizeSharedQos), so a holder that asks for more is refused with what the others have
-// left as it was, and one that lets go of the rule gives back what only it needed. A rule nobody holds is left
-// alone, for its caller to remove.
+// left as it was, and one that lets go of the rule gives back what only it needed. The rates of a rule no media
+// holds are left as they are, for its caller to remove the rule if nobody holds it.
+//
+// The ARP of every QoS data of the rule, of any 5QI, is likewise what its holders need now (see
+// combineHolderArps), so the pre-emption a holder suggested goes when the holder does, and a holder that joins
+// the rule has its own counted. It is worked out from the ARP the QoS data has whatever its holders suggest,
+// which the session records; for a rule the PCF installed without recording it, such as one the slice policy
+// supplied, that is the ARP installed when the rule is first shared. A rule no media holds any longer returns
+// to that ARP, even if an application session still holds it for its traffic routing.
 func reauthorizeSharedRule(smPolicy *pcfContext.UeSmPolicyData, pccRule *models.PccRule, pending pendingMedia,
 	extra func(base models.QosData) qosDemand,
 ) *models.ProblemDetails {
 	for _, qosID := range pccRule.GetRefQosData() {
 		installed, ok := smPolicy.PolicyDecision.GetQosDecs()[qosID]
-		if !ok || installed == nil || !pcfContext.IsStandardisedGbr5QI(installed.GetVar5qi()) {
+		if !ok || installed == nil {
 			continue
+		}
+		baseArp, recorded := smPolicy.BaseArp(qosID)
+		if !recorded {
+			baseArp = *util.DefaultArp()
+			if installedArp, ok := installed.GetArpOk(); ok {
+				baseArp = *util.CopyArp(installedArp)
+			}
+			smPolicy.SetBaseArp(qosID, baseArp)
 		}
 		base := *installed
 		base.UnsetGbrUl()
@@ -2914,9 +2991,16 @@ func reauthorizeSharedRule(smPolicy *pcfContext.UeSmPolicyData, pccRule *models.
 		if extra != nil {
 			demands = append(demands, extra(base))
 		}
-		if len(demands) == 0 {
+		arp := combineHolderArps(baseArp, demands)
+		// Without media demands, as for a rule left to an application session that holds it only for its
+		// traffic routing ("appID-..."), the ARP returns to its base, and the rates are left as they are.
+		if len(demands) == 0 || !pcfContext.IsStandardisedGbr5QI(installed.GetVar5qi()) {
+			updated := *installed
+			updated.SetArp(arp)
+			smPolicy.PolicyDecision.GetQosDecs()[qosID] = &updated
 			continue
 		}
+		base.SetArp(arp)
 		combined := base
 		var ul, dl pcfContext.SharedGuarantee
 		for _, d := range demands {

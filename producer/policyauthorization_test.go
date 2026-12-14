@@ -116,7 +116,7 @@ func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testi
 		{FlowDescription: new("permit in ip from 10.0.0.1 to any")},
 	}
 
-	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 9, flowInfos, 0, pendingMedia{}, "")
+	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 9, flowInfos, 0, pendingMedia{})
 	if problemDetails != nil {
 		t.Fatalf("unexpected problem details: %+v", problemDetails)
 	}
@@ -174,7 +174,6 @@ func TestHandleCombinedMediaSubComponentsSharesOnlyARuleWithTheSameFlows(t *test
 			flowInfos,
 			0,
 			pendingMedia{},
-			"",
 		)
 		if problemDetails != nil {
 			t.Fatalf("unexpected problem details: %+v", problemDetails)
@@ -306,7 +305,7 @@ func TestHandleCombinedMediaSubComponentsAuthorisesGbr5QIAboveFour(t *testing.T)
 		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
 	}
 
-	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 66, flowInfos, 0, pendingMedia{}, "")
+	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 66, flowInfos, 0, pendingMedia{})
 	if problemDetails != nil {
 		t.Fatalf("unexpected problem details: %+v", problemDetails)
 	}
@@ -468,11 +467,11 @@ func TestResolvePolicyArp(t *testing.T) {
 }
 
 // The media component's suggested pre-emption values (TS 29.514 clause 4.2.2.21) replace the
-// policy's when "MCPTT-Preemption" (feature 12, TS 29.514 table 5.8-1) was negotiated, and the
-// priority level stays the policy's. Without the feature, or without suggested values, the
-// policy's ARP is left as it is.
+// policy's when "MCPTT-Preemption" (feature 12, TS 29.514 table 5.8-1) was negotiated together with
+// MCPTT (9) and PrioritySharing (11), which it requires, and the priority level stays the policy's.
+// Without all three, or without suggested values, the policy's ARP is left as it is.
 func TestApplyMediaComponentPreemption(t *testing.T) {
-	const withMcpttPreemption = "0800" // feature 12
+	const withMcpttPreemption = "0d00" // features 9, 11 and 12
 	suggesting := models.NewMediaComponent(1)
 	suggesting.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
 	suggesting.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
@@ -495,7 +494,25 @@ func TestApplyMediaComponentPreemption(t *testing.T) {
 		{
 			name:     "suggested values without the feature",
 			medComp:  suggesting,
-			suppFeat: "0400", // feature 11, PrioritySharing, only
+			suppFeat: "0500", // features 9 and 11, MCPTT and PrioritySharing, only
+			want:     policy(),
+		},
+		{
+			name:     "MCPTT-Preemption alone",
+			medComp:  suggesting,
+			suppFeat: "0800", // feature 12 only
+			want:     policy(),
+		},
+		{
+			name:     "MCPTT-Preemption without PrioritySharing",
+			medComp:  suggesting,
+			suppFeat: "0900", // features 9 and 12
+			want:     policy(),
+		},
+		{
+			name:     "MCPTT-Preemption without MCPTT",
+			medComp:  suggesting,
+			suppFeat: "0c00", // features 11 and 12
 			want:     policy(),
 		},
 		{

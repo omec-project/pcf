@@ -87,5 +87,27 @@ func InitPcfContext(context *pcfContext.PCFContext) {
 			pcfSuppFeats = pcfContext.NewEmptySupportedFeature()
 		}
 		context.PcfSuppFeats[service.ServiceName] = *pcfSuppFeats
+		if service.ServiceName == models.SERVICENAME_NPCF_POLICYAUTHORIZATION {
+			warnIncompleteMCPTTPreemption(service.GetSupportedFeatures())
+		}
 	}
+}
+
+// warnIncompleteMCPTTPreemption warns when the configured Npcf_PolicyAuthorization features support
+// "MCPTT-Preemption" without the MCPTT and PrioritySharing features it requires (TS 29.514 clause 5.8,
+// table 5.8-1): pre-emption suggested by an NF service consumer is then never applied (see
+// CheckMCPTTPreemption).
+func warnIncompleteMCPTTPreemption(suppFeat string) {
+	if incompleteMCPTTPreemption(suppFeat) {
+		logger.UtilLog.Warnf("supported features %q of %s include MCPTT-Preemption (%d) without MCPTT (%d) "+
+			"and PrioritySharing (%d), which it requires: suggested pre-emption will be ignored",
+			suppFeat, models.SERVICENAME_NPCF_POLICYAUTHORIZATION, MCPTTPreemptionFeature, MCPTTFeature,
+			PrioritySharingFeature)
+	}
+}
+
+// incompleteMCPTTPreemption reports whether suppFeat supports "MCPTT-Preemption" without the MCPTT and
+// PrioritySharing features it requires.
+func incompleteMCPTTPreemption(suppFeat string) bool {
+	return CheckSuppFeat(suppFeat, MCPTTPreemptionFeature) && !CheckMCPTTPreemption(suppFeat)
 }

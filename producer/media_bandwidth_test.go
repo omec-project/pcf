@@ -274,7 +274,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesTheSumOfTheFlows(t *testing.T
 				ul, dl := 10000.0, 10000.0
 				smPolicy.SeedRemainGbr(&ul, &dl)
 
-				rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(tc.media, "", ""), subs, tc.var5qi, flowInfosOf(t, subs), 0, pendingMedia{}, "")
+				rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(tc.media, "", ""), subs, tc.var5qi, flowInfosOf(t, subs), 0, pendingMedia{})
 				if problem != nil {
 					t.Fatalf("order %v: %+v", fNums(subs), problem)
 				}
@@ -300,7 +300,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesWhatIsLeftOfTheBudget(t *test
 	ul, dl := 2000.0, 2000.0 // less than the 2176 the flows add up to
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{}, "")
+	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
 	if problem != nil {
 		t.Fatalf("the call was refused: %+v", problem)
 	}
@@ -321,7 +321,7 @@ func TestHandleCombinedMediaSubComponentsRefusesAGuaranteedRateAboveTheBudget(t 
 	ul, dl := 2000.0, 2000.0
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	_, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", "3000 Kbps"), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{}, "")
+	_, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", "3000 Kbps"), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
 	if problem == nil {
 		t.Fatal("a guaranteed rate above the budget was accepted")
 	}
@@ -339,7 +339,7 @@ func TestHandleCombinedMediaSubComponentsIgnoresRemovedSubComponents(t *testing.
 	ul, dl := 10000.0, 10000.0
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{}, "")
+	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
 	if problem != nil {
 		t.Fatal(problem)
 	}
@@ -374,17 +374,17 @@ func TestMediaDemandsFindsHoldersByTheirNumbers(t *testing.T) {
 		{
 			name:    "sub components",
 			ruleIDs: map[string]string{"2-1": "r1", "2-2": "r1", "1-1": "r2"},
-			want:    []qosDemand{mediaDemand(base, video, sortedMedSubComps(video))},
+			want:    []qosDemand{mediaDemand(base, video, sortedMedSubComps(video), "")},
 		},
 		{
 			name:    "one sub component",
 			ruleIDs: map[string]string{"2-2": "r1", "2-1": "r2"},
-			want:    []qosDemand{mediaDemand(base, video, []models.MediaSubComponent{video.GetMedSubComps()["c"]})},
+			want:    []qosDemand{mediaDemand(base, video, []models.MediaSubComponent{video.GetMedSubComps()["c"]}, "")},
 		},
 		{
 			name:    "whole component",
 			ruleIDs: map[string]string{"2": "r1", "1": "r2"},
-			want:    []qosDemand{mediaDemand(base, video, nil)},
+			want:    []qosDemand{mediaDemand(base, video, nil, "")},
 		},
 		{
 			name:    "no such sub component",
@@ -393,7 +393,7 @@ func TestMediaDemandsFindsHoldersByTheirNumbers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := mediaDemands(comps, tc.ruleIDs, "r1", base)
+			got := mediaDemands(comps, tc.ruleIDs, "r1", base, "")
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("demands %+v, want %+v", got, tc.want)
 			}
