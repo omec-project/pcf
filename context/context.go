@@ -185,11 +185,11 @@ func (c *PCFContext) AllocBdtPolicyID() (bdtPolicyID string, err error) {
 
 // PCFUeFindByPolicyId Find PcfUe which the policyId belongs to
 func (c *PCFContext) PCFUeFindByPolicyId(PolicyId string) *UeContext {
-	index := strings.LastIndex(PolicyId, "-")
-	if index == -1 {
+	before, _, ok := strings.CutLast(PolicyId, "-")
+	if !ok {
 		return nil
 	}
-	supi := PolicyId[:index]
+	supi := before
 	if supi != "" {
 		if value, ok := c.UePool.Load(supi); ok {
 			ueContext := value.(*UeContext)
@@ -201,11 +201,11 @@ func (c *PCFContext) PCFUeFindByPolicyId(PolicyId string) *UeContext {
 
 // PCFUeFindByAppSessionId Find PcfUe which the AppSessionId belongs to
 func (c *PCFContext) PCFUeFindByAppSessionId(appSessionId string) *UeContext {
-	index := strings.LastIndex(appSessionId, "-")
-	if index == -1 {
+	before, _, ok := strings.CutLast(appSessionId, "-")
+	if !ok {
 		return nil
 	}
-	supi := appSessionId[:index]
+	supi := before
 	if supi != "" {
 		if value, ok := c.UePool.Load(supi); ok {
 			ueContext := value.(*UeContext)

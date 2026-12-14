@@ -513,7 +513,7 @@ func TestRecomputeToleratesSessionsBeingCreatedAndReleased(t *testing.T) {
 		}
 	}()
 
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		recomputeChangedSessions()
 	}
 
@@ -557,7 +557,7 @@ func TestAfSessionChurnDoesNotRaceTheFanOut(t *testing.T) {
 		}
 	}()
 
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		recomputeChangedSessions()
 	}
 
@@ -1138,7 +1138,7 @@ func TestAfDecisionWritesDoNotRaceTheFanOut(t *testing.T) {
 		}
 	}()
 
-	for i := 0; i < 300; i++ {
+	for range 300 {
 		recomputeChangedSessions()
 	}
 	close(stop)

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/omec-project/openapi/v2/models"
 	"github.com/omec-project/openapi/v2/utils"
@@ -79,11 +80,8 @@ func GetPoliciesPolAssoIdProcedure(polAssoId string) (*models.PolicyAssociation,
 	}
 	if amPolicyData.Triggers != nil {
 		rsp.Triggers = amPolicyData.Triggers
-		for _, trigger := range amPolicyData.Triggers {
-			if trigger == models.REQUESTTRIGGER_PRA_CH {
-				rsp.Pras = &amPolicyData.Pras
-				break
-			}
+		if slices.Contains(amPolicyData.Triggers, models.REQUESTTRIGGER_PRA_CH) {
+			rsp.Pras = &amPolicyData.Pras
 		}
 	}
 	return &rsp, nil

@@ -309,7 +309,7 @@ func isJSONEmpty(value reflect.Value) bool {
 	case reflect.Interface, reflect.Pointer:
 		return value.IsNil()
 	case reflect.Struct:
-		if marshaler, ok := value.Interface().(encoding.TextMarshaler); ok {
+		if marshaler, ok := reflect.TypeAssert[encoding.TextMarshaler](value); ok {
 			text, err := marshaler.MarshalText()
 			return err == nil && len(text) == 0
 		}

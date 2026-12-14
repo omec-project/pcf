@@ -282,15 +282,9 @@ func snapshotOf(policy *pcfContext.UeSmPolicyData) installed {
 		filts: len(policy.PackFiltMapToPccRuleId),
 		trigs: slices.Clone(policy.PolicyDecision.GetPolicyCtrlReqTriggers()),
 	}
-	for k, v := range policy.PolicyDecision.GetPccRules() {
-		s.rules[k] = v
-	}
-	for k, v := range policy.PolicyDecision.GetQosDecs() {
-		s.qos[k] = v
-	}
-	for k, v := range policy.PolicyDecision.GetTraffContDecs() {
-		s.tc[k] = v
-	}
+	maps.Copy(s.rules, policy.PolicyDecision.GetPccRules())
+	maps.Copy(s.qos, policy.PolicyDecision.GetQosDecs())
+	maps.Copy(s.tc, policy.PolicyDecision.GetTraffContDecs())
 	if policy.RemainGbrUL != nil {
 		s.ul = *policy.RemainGbrUL
 	}

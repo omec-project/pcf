@@ -21,10 +21,6 @@ const (
 	peerErrCause  = "SUBSCRIPTION_NOT_ALLOWED"
 )
 
-func ptrString(s string) *string { return &s }
-
-func ptrInt32(i int32) *int32 { return &i }
-
 // peerReturning stands up a peer answering every request with the given status. A body is written
 // only for a status the generated client has an arm for; for any other status the client leaves
 // RawError equal to the status, which is the case the removed guard used to let through.
@@ -32,10 +28,10 @@ func peerReturning(t *testing.T, status int, withBody bool) *httptest.Server {
 	t.Helper()
 
 	body, err := json.Marshal(models.ProblemDetails{
-		Title:  ptrString(peerErrTitle),
-		Detail: ptrString(peerErrDetail),
-		Cause:  ptrString(peerErrCause),
-		Status: ptrInt32(int32(status)),
+		Title:  new(peerErrTitle),
+		Detail: new(peerErrDetail),
+		Cause:  new(peerErrCause),
+		Status: new(int32(status)),
 	})
 	if err != nil {
 		t.Fatalf("marshalling the problem details: %v", err)
