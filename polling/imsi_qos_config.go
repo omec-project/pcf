@@ -20,6 +20,7 @@ import (
 	"github.com/omec-project/openapi/v2/nfConfigApi"
 	"github.com/omec-project/pcf/factory"
 	"github.com/omec-project/pcf/logger"
+	"github.com/omec-project/pcf/util"
 	"github.com/omec-project/util/idgenerator"
 )
 
@@ -27,7 +28,11 @@ const imsiQosPath = "/nfconfig/qos"
 
 var imsiRegex = regexp.MustCompile(`^imsi-\d{15,16}$`)
 
-var GetImsiSessionRules = func(dnn, imsi string) (map[string]*models.SessionRule, error) {
+// GetImsiSessionRules builds the session rules configured for imsi in dnn. Each rule's ARP takes
+// its priority level from the configuration and its pre-emption capability and vulnerability from
+// defaultArp, the subscribed default QoS ARP (TS 29.512 clause 4.2.2.6), or from util.DefaultArp
+// when defaultArp is nil.
+var GetImsiSessionRules = func(dnn, imsi string, defaultArp *models.Arp) (map[string]*models.SessionRule, error) {
 	if dnn == "" {
 		return nil, fmt.Errorf("invalid DNN. DNN must not be empty string")
 	}
@@ -49,7 +54,7 @@ var GetImsiSessionRules = func(dnn, imsi string) (map[string]*models.SessionRule
 			continue
 		}
 		key := dnn + "-" + strconv.Itoa(int(id))
-		sessionPolicies[key] = makeSessionRule(key, data)
+		sessionPolicies[key] = makeSessionRule(key, data, defaultArp)
 	}
 	logger.PollConfigLog.Debugf("sessionPolicies for %s in DNN %s: %+v", imsi, dnn, sessionPolicies)
 	return sessionPolicies, nil
@@ -99,13 +104,13 @@ func fetchImsiQos(pollingEndpoint string) ([]nfConfigApi.ImsiQos, error) {
 	}
 }
 
-func makeSessionRule(id string, dnnQoS nfConfigApi.ImsiQos) *models.SessionRule {
+func makeSessionRule(id string, dnnQoS nfConfigApi.ImsiQos, defaultArp *models.Arp) *models.SessionRule {
 	sessionRule := models.NewSessionRule(id)
 	sessionRule.SetAuthSessAmbr(*models.NewAmbr(dnnQoS.GetMbrUplink(), dnnQoS.GetMbrDownlink()))
-	arp := models.NewArpWithDefaults()
-	arp.SetPriorityLevel(dnnQoS.GetArpPriorityLevel())
-	arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
-	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	if defaultArp == nil {
+		defaultArp = util.DefaultArp()
+	}
+	arp := util.ArpWithPriority(defaultArp, dnnQoS.GetArpPriorityLevel())
 	authDefQos := models.NewAuthorizedDefaultQosWithDefaults()
 	authDefQos.SetVar5qi(dnnQoS.GetFiveQi())
 	authDefQos.SetArp(*arp)

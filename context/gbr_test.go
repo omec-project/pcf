@@ -611,3 +611,28 @@ func TestSnapshotForRollbackRestoresTheSessionPolicy(t *testing.T) {
 		t.Errorf("after the rule goes: budget ul=%v dl=%v, want 1000 each", remainUl, remainDl)
 	}
 }
+
+// The ARP recorded for a QoS data before any suggested pre-emption is put back by a rollback, as the
+// decision is, and goes with the QoS data when its rule is removed, so a later rule given the same
+// QoS id does not start from it.
+func TestBaseArpFollowsTheQosData(t *testing.T) {
+	remainUl, remainDl := 1000.0, 1000.0
+	policy := newPolicyHoldingGbrRule(1, "", "", &remainUl, &remainDl)
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(9)
+	arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
+	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	policy.SetBaseArp(testQosID, *arp)
+
+	restore := policy.SnapshotForRollback()
+	if err := policy.RemovePccRule(testPccRuleID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := policy.BaseArp(testQosID); ok {
+		t.Error("the base ARP is still recorded for the removed QoS data")
+	}
+	restore()
+	if got, ok := policy.BaseArp(testQosID); !ok || got.GetPriorityLevel() != 9 {
+		t.Errorf("after the rollback: base ARP %+v recorded %v, want priority level 9", got, ok)
+	}
+}

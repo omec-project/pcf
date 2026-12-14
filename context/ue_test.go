@@ -55,6 +55,21 @@ func TestStorePolicyDecisionIfUntouchedStoresAnUnclaimedSession(t *testing.T) {
 	}
 }
 
+// The configuration poll loop stores a new decision only for a session no application session
+// holds, and the ARPs recorded for the old decision's QoS data are no base for the new one's.
+func TestStorePolicyDecisionIfUntouchedDropsTheBaseArps(t *testing.T) {
+	basedOn := &models.SmPolicyDecision{}
+	policy := &UeSmPolicyData{PolicyDecision: basedOn, AppSessions: map[string]bool{}}
+	policy.SetBaseArp("qos-1", *models.NewArpWithDefaults())
+
+	if !policy.StorePolicyDecisionIfUntouched(basedOn, &models.SmPolicyDecision{}) {
+		t.Fatal("refused an unclaimed session whose decision had not changed")
+	}
+	if _, ok := policy.BaseArp("qos-1"); ok {
+		t.Error("the base ARP recorded for the old decision is still there")
+	}
+}
+
 // A claim arriving concurrently must not deadlock: the AF handlers hold PolicyMu while they take
 // AppSessionsMu, and this takes them in that same order. Run under -race.
 func TestStorePolicyDecisionIfUntouchedDoesNotDeadlockAgainstAClaim(t *testing.T) {

@@ -130,6 +130,11 @@ type UeSmPolicyData struct {
 	// rule already released. Every transaction runs inside its caller's PolicyMu region, which gives
 	// it exactly that.
 	gbrDebits map[string]gbrDebit
+	// baseArps is the ARP each QoS data of an application function's PCC rules has before the
+	// pre-emption its holders suggest is applied, keyed by QoS data id: what the rule falls back to
+	// when the holder that suggested other values lets go of it. It is guarded by PolicyMu, restored
+	// by SnapshotForRollback and dropped with the QoS data by RemovePccRule.
+	baseArps map[string]models.Arp
 	// related to UDR Subscription Data
 	SmPolicyData *models.SmPolicyData // Svbscription Data
 	// related to Policy
@@ -153,7 +158,8 @@ type UeSmPolicyData struct {
 	//
 	//   - RemovePccRule, ArrangeExistEventSubscription and the GBR budget's operations --
 	//     IncreaseRemainGBR, DecreaseRemainGBR, ReplaceGbrDebit, DebitForAuthorizedQos and
-	//     RemainingGbrKbps -- and SnapshotForRollback do NOT take PolicyMu; their callers hold it. All of them are reached
+	//     RemainingGbrKbps -- BaseArp, SetBaseArp and SnapshotForRollback do NOT take PolicyMu;
+	//     their callers hold it. All of them are reached
 	//     from inside a handler's locked region, and a sync.RWMutex is not reentrant, so acquiring
 	//     it there would wedge the session for good.
 	//   - SnapshotPolicyDecision, PolicyDecisionPointer, StorePolicyDecisionIfUntouched and
@@ -439,6 +445,9 @@ func (policy *UeSmPolicyData) StorePolicyDecisionIfUntouched(basedOn, decision *
 		return false
 	}
 	policy.PolicyDecision = decision
+	// No application session holds a rule of the new decision, and its QoS data may have other ARPs
+	// than those recorded for the old one, so none of them is a base to come back to (see baseArps).
+	policy.baseArps = nil
 
 	return true
 }
@@ -498,6 +507,7 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 			continue
 		}
 		policy.IncreaseRemainGBR(id)
+		delete(policy.baseArps, id)
 		delete(decision.GetQosDecs(), id)
 		if len(decision.GetQosDecs()) == 0 {
 			decision.QosDecs = nil
@@ -963,6 +973,7 @@ func (policy *UeSmPolicyData) SnapshotForRollback() (restore func()) {
 	}
 	packFilts := maps.Clone(policy.PackFiltMapToPccRuleId)
 	debits := maps.Clone(policy.gbrDebits)
+	baseArps := maps.Clone(policy.baseArps)
 	restoreGbr := policy.snapshotRemainGbr()
 	packFiltGen, pccRuleGen, chargingGen := policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator
 	return func() {
@@ -972,9 +983,27 @@ func (policy *UeSmPolicyData) SnapshotForRollback() (restore func()) {
 		}
 		policy.PackFiltMapToPccRuleId = maps.Clone(packFilts)
 		policy.gbrDebits = maps.Clone(debits)
+		policy.baseArps = maps.Clone(baseArps)
 		restoreGbr()
 		policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator = packFiltGen, pccRuleGen, chargingGen
 	}
+}
+
+// BaseArp returns the ARP qosId had before the pre-emption its holders suggest was applied, as
+// SetBaseArp recorded it. The caller holds PolicyMu.
+func (policy *UeSmPolicyData) BaseArp(qosId string) (models.Arp, bool) {
+	arp, ok := policy.baseArps[qosId]
+	return arp, ok
+}
+
+// SetBaseArp records arp as the ARP qosId has before the pre-emption its holders suggest is
+// applied. arp is kept as given, so the caller passes a copy that nothing else changes. The caller
+// holds PolicyMu.
+func (policy *UeSmPolicyData) SetBaseArp(qosId string, arp models.Arp) {
+	if policy.baseArps == nil {
+		policy.baseArps = make(map[string]models.Arp)
+	}
+	policy.baseArps[qosId] = arp
 }
 
 // RemainingGbrKbps renders what is left of each direction of the aggregate budget, for logging.

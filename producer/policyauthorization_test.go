@@ -390,3 +390,150 @@ func TestModifyRemainBitRateRecordsOnlyTheDirectionsItDebited(t *testing.T) {
 		t.Errorf("downlink budget = %v kbps after release, want it restored to 100000", remainDl)
 	}
 }
+
+func newPolicyArpTestArp(priority int32, preemptCap models.PreemptionCapability, preemptVuln models.PreemptionVulnerability) *models.Arp {
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(priority)
+	arp.SetPreemptCap(preemptCap)
+	arp.SetPreemptVuln(preemptVuln)
+	return arp
+}
+
+func TestResolvePolicyArp(t *testing.T) {
+	subscribed := newPolicyArpTestArp(7, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+	sessionRuleArp := newPolicyArpTestArp(11, models.PREEMPTIONCAPABILITY_NOT_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+
+	withSessionRule := func() *models.SmPolicyDecision {
+		authDefQos := models.NewAuthorizedDefaultQos()
+		authDefQos.SetArp(*sessionRuleArp)
+		rule := models.NewSessionRule("internet-1")
+		rule.SetAuthDefQos(*authDefQos)
+		decision := models.NewSmPolicyDecision()
+		decision.SetSessRules(map[string]*models.SessionRule{"internet-1": rule})
+		return decision
+	}
+	withSubscribedQos := func() *models.SmPolicyContextData {
+		ctx := models.SmPolicyContextData{}
+		ctx.SetSubsDefQos(*models.NewSubscribedDefaultQos(9, *subscribed))
+		return &ctx
+	}
+
+	testCases := []struct {
+		name     string
+		smPolicy *pcfContext.UeSmPolicyData
+		want     *models.Arp
+	}{
+		{
+			// The authorized default QoS carries the operator's per-IMSI configuration, which
+			// TS 29.513 table 7.3.3-2 puts before anything else.
+			name: "authorized default QoS of a session rule first",
+			smPolicy: &pcfContext.UeSmPolicyData{
+				PolicyContext:  withSubscribedQos(),
+				PolicyDecision: withSessionRule(),
+			},
+			want: sessionRuleArp,
+		},
+		{
+			name: "subscribed default QoS without a session rule ARP",
+			smPolicy: &pcfContext.UeSmPolicyData{
+				PolicyContext:  withSubscribedQos(),
+				PolicyDecision: models.NewSmPolicyDecision(),
+			},
+			want: subscribed,
+		},
+		{
+			name:     "default without either",
+			smPolicy: &pcfContext.UeSmPolicyData{PolicyDecision: models.NewSmPolicyDecision()},
+			want:     util.DefaultArp(),
+		},
+		{
+			name: "default without a policy",
+			want: util.DefaultArp(),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolvePolicyArp(tc.smPolicy)
+			if !sameArp(tc.want, got) {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+			// The result is a copy, so a PCC rule changing it leaves the policy as it was.
+			got.SetPriorityLevel(1)
+			if tc.want.GetPriorityLevel() == 1 {
+				t.Error("the resolved ARP shares memory with the policy's")
+			}
+		})
+	}
+}
+
+// The media component's suggested pre-emption values (TS 29.514 clause 4.2.2.21) replace the
+// policy's when "MCPTT-Preemption" (feature 12, TS 29.514 table 5.8-1) was negotiated together with
+// MCPTT (9) and PrioritySharing (11), which it requires, and the priority level stays the policy's.
+// Without all three, or without suggested values, the policy's ARP is left as it is.
+func TestApplyMediaComponentPreemption(t *testing.T) {
+	const withMcpttPreemption = "0d00" // features 9, 11 and 12
+	suggesting := models.NewMediaComponent(1)
+	suggesting.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
+	suggesting.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+	policy := func() *models.Arp {
+		return newPolicyArpTestArp(9, models.PREEMPTIONCAPABILITY_NOT_PREEMPT, models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	}
+
+	testCases := []struct {
+		name     string
+		medComp  *models.MediaComponent
+		suppFeat string
+		want     *models.Arp
+	}{
+		{
+			name:     "suggested values with the feature",
+			medComp:  suggesting,
+			suppFeat: withMcpttPreemption,
+			want:     newPolicyArpTestArp(9, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE),
+		},
+		{
+			name:     "suggested values without the feature",
+			medComp:  suggesting,
+			suppFeat: "0500", // features 9 and 11, MCPTT and PrioritySharing, only
+			want:     policy(),
+		},
+		{
+			name:     "MCPTT-Preemption alone",
+			medComp:  suggesting,
+			suppFeat: "0800", // feature 12 only
+			want:     policy(),
+		},
+		{
+			name:     "MCPTT-Preemption without PrioritySharing",
+			medComp:  suggesting,
+			suppFeat: "0900", // features 9 and 12
+			want:     policy(),
+		},
+		{
+			name:     "MCPTT-Preemption without MCPTT",
+			medComp:  suggesting,
+			suppFeat: "0c00", // features 11 and 12
+			want:     policy(),
+		},
+		{
+			name:     "suggested values without negotiated features",
+			medComp:  suggesting,
+			suppFeat: "",
+			want:     policy(),
+		},
+		{
+			name:     "the feature without suggested values",
+			medComp:  models.NewMediaComponent(2),
+			suppFeat: withMcpttPreemption,
+			want:     policy(),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := applyMediaComponentPreemption(policy(), tc.medComp, tc.suppFeat)
+			if !sameArp(tc.want, got) {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

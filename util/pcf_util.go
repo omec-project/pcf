@@ -125,8 +125,13 @@ func GetResourceUri(name models.ServiceName, id string) string {
 	return fmt.Sprintf("%s/%s/%s", context.GetUri(name), serviceUriMap[name], id)
 }
 
-// Check if Feature is Supported or not
+// CheckSuppFeat reports whether suppFeat supports the feature numbered number. Each character of a
+// SupportedFeatures string stands for 4 features (TS 29.571 clause 5.2.2), so the string may have an odd
+// number of characters; it is padded with a leading "0" for decoding, as NewSupportedFeature pads it.
 func CheckSuppFeat(suppFeat string, number int) bool {
+	if len(suppFeat)%2 != 0 {
+		suppFeat = "0" + suppFeat
+	}
 	bytes, err := hex.DecodeString(suppFeat)
 	if err != nil || len(bytes) < 1 {
 		return false
@@ -140,6 +145,22 @@ func CheckSuppFeat(suppFeat string, number int) bool {
 		return true
 	}
 	return false
+}
+
+// Numbers of the Npcf_PolicyAuthorization features that pre-emption suggested by the NF service
+// consumer depends on (TS 29.514 clause 5.8, table 5.8-1).
+const (
+	MCPTTFeature           = 9
+	PrioritySharingFeature = 11
+	MCPTTPreemptionFeature = 12
+)
+
+// CheckMCPTTPreemption reports whether suppFeat supports "MCPTT-Preemption" as TS 29.514 clause 5.8,
+// table 5.8-1, defines it: the feature "requires that both PrioritySharing and MCPTT features are
+// also supported", so it counts only together with both.
+func CheckMCPTTPreemption(suppFeat string) bool {
+	return CheckSuppFeat(suppFeat, MCPTTPreemptionFeature) &&
+		CheckSuppFeat(suppFeat, MCPTTFeature) && CheckSuppFeat(suppFeat, PrioritySharingFeature)
 }
 
 func CheckPolicyControlReqTrig(

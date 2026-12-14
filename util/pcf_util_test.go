@@ -97,3 +97,51 @@ func TestGetNudrClientReturnsDifferentPointerForDifferentURI(t *testing.T) {
 		t.Error("expected a different *APIClient pointer when the URI changes")
 	}
 }
+
+// MCPTT-Preemption counts only with MCPTT and PrioritySharing, which TS 29.514 table 5.8-1 says it
+// requires: features 9, 11 and 12 are bits 0, 2 and 3 of the second to last octet.
+func TestCheckMCPTTPreemption(t *testing.T) {
+	testCases := []struct {
+		suppFeat string
+		want     bool
+	}{
+		{suppFeat: "0d00", want: true},  // 9, 11 and 12
+		{suppFeat: "0fff", want: true},  // 1 to 12
+		{suppFeat: "0800", want: false}, // 12 alone
+		{suppFeat: "0900", want: false}, // 9 and 12, no PrioritySharing
+		{suppFeat: "0c00", want: false}, // 11 and 12, no MCPTT
+		{suppFeat: "0500", want: false}, // 9 and 11, no MCPTT-Preemption
+		{suppFeat: "d00", want: true},   // odd length: 9, 11 and 12
+		{suppFeat: "800", want: false},  // odd length: 12 alone
+		{suppFeat: "", want: false},
+		{suppFeat: "zz", want: false},
+	}
+	for _, tc := range testCases {
+		if got := CheckMCPTTPreemption(tc.suppFeat); got != tc.want {
+			t.Errorf("CheckMCPTTPreemption(%q) = %v, want %v", tc.suppFeat, got, tc.want)
+		}
+	}
+}
+
+// A SupportedFeatures string may have an odd number of characters, each standing for 4 features
+// (TS 29.571 clause 5.2.2): "800" supports feature 12 as "0800" does.
+func TestCheckSuppFeatOddLength(t *testing.T) {
+	testCases := []struct {
+		suppFeat string
+		number   int
+		want     bool
+	}{
+		{suppFeat: "800", number: 12, want: true},
+		{suppFeat: "0800", number: 12, want: true},
+		{suppFeat: "800", number: 4, want: false},
+		{suppFeat: "1", number: 1, want: true},
+		{suppFeat: "1", number: 2, want: false},
+		{suppFeat: "f", number: 5, want: false},
+		{suppFeat: "x0", number: 1, want: false},
+	}
+	for _, tc := range testCases {
+		if got := CheckSuppFeat(tc.suppFeat, tc.number); got != tc.want {
+			t.Errorf("CheckSuppFeat(%q, %d) = %v, want %v", tc.suppFeat, tc.number, got, tc.want)
+		}
+	}
+}

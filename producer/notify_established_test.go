@@ -112,7 +112,7 @@ func establishedSession(t *testing.T, sessionAmbr *models.Ambr, given *models.Sm
 	// No per-IMSI session rules configured, which is the ordinary case and the branch that builds
 	// the session rule from the subscribed AMBR.
 	originalRules := polling.GetImsiSessionRules
-	polling.GetImsiSessionRules = func(string, string) (map[string]*models.SessionRule, error) {
+	polling.GetImsiSessionRules = func(string, string, *models.Arp) (map[string]*models.SessionRule, error) {
 		return nil, errors.New("no imsi session rules configured")
 	}
 	t.Cleanup(func() { polling.GetImsiSessionRules = originalRules })
@@ -990,7 +990,7 @@ func TestThePollLoopIsNotBlockedByTheFanOut(t *testing.T) {
 
 	release := make(chan struct{})
 	originalRules := polling.GetImsiSessionRules
-	polling.GetImsiSessionRules = func(string, string) (map[string]*models.SessionRule, error) {
+	polling.GetImsiSessionRules = func(string, string, *models.Arp) (map[string]*models.SessionRule, error) {
 		<-release
 		return nil, errors.New("no imsi session rules configured")
 	}
@@ -1006,7 +1006,7 @@ func TestThePollLoopIsNotBlockedByTheFanOut(t *testing.T) {
 
 	// establishedSession installs its own stub, so it has to be set up before ours takes over.
 	establishedSession(t, nil, models.NewSmPolicyDecision())
-	polling.GetImsiSessionRules = func(string, string) (map[string]*models.SessionRule, error) {
+	polling.GetImsiSessionRules = func(string, string, *models.Arp) (map[string]*models.SessionRule, error) {
 		<-release
 		return nil, errors.New("no imsi session rules configured")
 	}

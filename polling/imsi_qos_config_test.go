@@ -123,7 +123,7 @@ func TestGetImsiSessionRules_Success(t *testing.T) {
 				},
 			}
 
-			result, err := GetImsiSessionRules(testValidDnn, testValidImsi)
+			result, err := GetImsiSessionRules(testValidDnn, testValidImsi, nil)
 			if err != nil {
 				t.Errorf("expected no error, got %v", err)
 			}
@@ -172,7 +172,7 @@ func TestGetImsiSessionRules_FetchFailsDueToUnreachableWebconsole(t *testing.T) 
 		},
 	}
 
-	result, err := GetImsiSessionRules(testValidDnn, testValidImsi)
+	result, err := GetImsiSessionRules(testValidDnn, testValidImsi, nil)
 
 	if err == nil {
 		t.Errorf("expected error, got nil")
@@ -203,7 +203,7 @@ func TestGetImsiSessionRules_FetchFailsDueToIncorrectStatusCode(t *testing.T) {
 		},
 	}
 
-	result, err := GetImsiSessionRules(testValidDnn, testValidImsi)
+	result, err := GetImsiSessionRules(testValidDnn, testValidImsi, nil)
 
 	if err == nil {
 		t.Errorf("expected error, got nil")
@@ -246,7 +246,7 @@ func TestGetImsiSessionRules_EmptyQoS(t *testing.T) {
 		},
 	}
 
-	result, err := GetImsiSessionRules(testValidDnn, testValidImsi)
+	result, err := GetImsiSessionRules(testValidDnn, testValidImsi, nil)
 	if err != nil {
 		t.Errorf("expected no error, got %v", err)
 	}
@@ -285,7 +285,7 @@ func TestGetImsiSessionRules_InvalidInput(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := GetImsiSessionRules(tc.inputDnn, tc.inputImsi)
+			result, err := GetImsiSessionRules(tc.inputDnn, tc.inputImsi, nil)
 			if err == nil {
 				t.Error("expected error, got nil")
 			}
@@ -293,5 +293,36 @@ func TestGetImsiSessionRules_InvalidInput(t *testing.T) {
 				t.Errorf("expected no result, got %+v", result)
 			}
 		})
+	}
+}
+
+// The configured priority level replaces the subscribed one, while the subscribed pre-emption
+// capability and vulnerability are kept, and the subscribed ARP itself is left as it was.
+func TestMakeSessionRuleKeepsTheSubscribedPreemption(t *testing.T) {
+	subscribedArp := models.NewArpWithDefaults()
+	subscribedArp.SetPriorityLevel(8)
+	subscribedArp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
+	subscribedArp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+
+	rule := makeSessionRule(testSessRuleIdInternet1, nfConfigApi.ImsiQos{
+		MbrUplink:        testMbrUplink1Gbps,
+		MbrDownlink:      testMbrDownlink500Mbps,
+		FiveQi:           9,
+		ArpPriorityLevel: 2,
+	}, subscribedArp)
+
+	authDefQos := rule.GetAuthDefQos()
+	arp := authDefQos.GetArp()
+	if got := arp.GetPriorityLevel(); got != 2 {
+		t.Errorf("priority level: got %d, want 2", got)
+	}
+	if got := arp.GetPreemptCap(); got != models.PREEMPTIONCAPABILITY_MAY_PREEMPT {
+		t.Errorf("pre-emption capability: got %q, want MAY_PREEMPT", got)
+	}
+	if got := arp.GetPreemptVuln(); got != models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE {
+		t.Errorf("pre-emption vulnerability: got %q, want NOT_PREEMPTABLE", got)
+	}
+	if got := subscribedArp.GetPriorityLevel(); got != 8 {
+		t.Errorf("subscribed ARP changed: priority level %d, want 8", got)
 	}
 }

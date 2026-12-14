@@ -374,17 +374,17 @@ func TestMediaDemandsFindsHoldersByTheirNumbers(t *testing.T) {
 		{
 			name:    "sub components",
 			ruleIDs: map[string]string{"2-1": "r1", "2-2": "r1", "1-1": "r2"},
-			want:    []qosDemand{mediaDemand(base, video, sortedMedSubComps(video))},
+			want:    []qosDemand{mediaDemand(base, video, sortedMedSubComps(video), "")},
 		},
 		{
 			name:    "one sub component",
 			ruleIDs: map[string]string{"2-2": "r1", "2-1": "r2"},
-			want:    []qosDemand{mediaDemand(base, video, []models.MediaSubComponent{video.GetMedSubComps()["c"]})},
+			want:    []qosDemand{mediaDemand(base, video, []models.MediaSubComponent{video.GetMedSubComps()["c"]}, "")},
 		},
 		{
 			name:    "whole component",
 			ruleIDs: map[string]string{"2": "r1", "1": "r2"},
-			want:    []qosDemand{mediaDemand(base, video, nil)},
+			want:    []qosDemand{mediaDemand(base, video, nil, "")},
 		},
 		{
 			name:    "no such sub component",
@@ -393,7 +393,7 @@ func TestMediaDemandsFindsHoldersByTheirNumbers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := mediaDemands(comps, tc.ruleIDs, "r1", base)
+			got := mediaDemands(comps, tc.ruleIDs, "r1", base, "")
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("demands %+v, want %+v", got, tc.want)
 			}
