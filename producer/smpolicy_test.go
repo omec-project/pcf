@@ -245,10 +245,12 @@ func TestBuildSmPolicyDecision_SessionRulesEmpty(t *testing.T) {
 
 // newFallbackAuthorizedQos builds the AuthorizedDefaultQos expected when buildDefaultSessionRule
 // falls back to a given/default 5QI and ARP priority level.
+// newFallbackAuthorizedQos is the authorized default QoS of a fallback session rule: the ARP has
+// the given priority level and, as testQos gives none, the pre-emption values of util.DefaultArp.
 func newFallbackAuthorizedQos(var5qi, priorityLevel int32) *models.AuthorizedDefaultQos {
 	q := models.NewAuthorizedDefaultQos()
 	q.SetVar5qi(var5qi)
-	arp := models.NewArpWithDefaults()
+	arp := util.DefaultArp()
 	arp.SetPriorityLevel(priorityLevel)
 	q.SetArp(*arp)
 	return q
@@ -280,22 +282,22 @@ func TestBuildSmPolicyDecision_FallbackToDefault(t *testing.T) {
 			name:         "fallback without QoS nor ambr",
 			inputAmbr:    nil,
 			inputQos:     nil,
-			expectedQos:  newFallbackAuthorizedQos(5, 1),
+			expectedQos:  newFallbackAuthorizedQos(5, 15),
 			expectedAmbr: models.NewAmbr(defaultFallbackAmbrRate, defaultFallbackAmbrRate),
 		},
 		{
 			name:         "fallback with QoS but no ambr",
 			inputAmbr:    nil,
 			inputQos:     testQos,
-			expectedQos:  newFallbackAuthorizedQos(5, 1),
+			expectedQos:  newFallbackAuthorizedQos(6, 10),
 			expectedAmbr: models.NewAmbr(defaultFallbackAmbrRate, defaultFallbackAmbrRate),
 		},
 		{
 			name:         "fallback without QoS but with ambr",
 			inputAmbr:    testAmbr,
 			inputQos:     nil,
-			expectedQos:  newFallbackAuthorizedQos(5, 1),
-			expectedAmbr: models.NewAmbr(defaultFallbackAmbrRate, defaultFallbackAmbrRate),
+			expectedQos:  newFallbackAuthorizedQos(5, 15),
+			expectedAmbr: models.NewAmbr("500 Mbps", "250 Mbps"),
 		},
 	}
 
@@ -363,6 +365,16 @@ func TestBuildSmPolicyDecision_FallbackToDefault(t *testing.T) {
 			expectedDecision.SetSessRules(sessRules)
 			expectedDecision.SetOfflineChOnly(false)
 
+			// CompareViaJSON cannot see ARP priority levels, so they are compared here.
+			if rule, ok := decision.GetSessRules()[testSessRuleIdInternet1]; !ok {
+				t.Errorf("no session rule %s", testSessRuleIdInternet1)
+			} else {
+				gotQos, wantQos := rule.GetAuthDefQos(), *tc.expectedQos
+				gotArp, wantArp := gotQos.GetArp(), wantQos.GetArp()
+				if !sameArp(&wantArp, &gotArp) {
+					t.Errorf("authorized default QoS ARP: got %+v, want %+v", gotArp, wantArp)
+				}
+			}
 			if !util.CompareViaJSON(decision, expectedDecision) {
 				t.Errorf("SmPolicyDecision mismatch")
 				expectedJSON, err := json.MarshalIndent(expectedDecision, "", "  ")

@@ -227,7 +227,12 @@ func buildSmPolicyDecision(imsi string, snssai models.Snssai, dnn string, subscr
 	logger.SMpolicyLog.Debugf("pcc Policy data exists in PcfPccPolicyData for slice %+v", snssai)
 
 	decision := initSmPolicyDecisionFromPccPolicy(pccPolicy)
-	sessionRules, err := polling.GetImsiSessionRules(dnn, imsi)
+	var subscribedArp *models.Arp
+	if subscribedQos != nil {
+		arp := subscribedQos.GetArp()
+		subscribedArp = util.CopyArp(&arp)
+	}
+	sessionRules, err := polling.GetImsiSessionRules(dnn, imsi, subscribedArp)
 	if err != nil {
 		logger.SMpolicyLog.Warnf("failed to get the session rules from the webconsole, using default values for %s, %v", imsi, err)
 		decision.SessRules = buildDefaultSessionPolicy(dnn, subscribedSessionAmbr, subscribedQos)
@@ -315,20 +320,28 @@ func buildDefaultSessionPolicy(dnn string, ambr *models.Ambr, qos *models.Subscr
 	return &buildSessPolicy
 }
 
+// buildDefaultSessionRule builds the session rule used when the webconsole gives none. The
+// subscribed default QoS and the subscribed Session-AMBR are each authorized when the SMF provided
+// them (TS 29.512 clause 4.2.2.6 and clause 5.6.2.7 NOTE 1), and each falls back to a default
+// on its own when it is absent. The subscribed ARP goes through util.CopyArp, so an attribute it
+// lacks or has out of range is filled in. Without a subscribed default QoS the ARP is
+// util.DefaultArp: its priority level is left to local operator policy (TS 29.512 clause 4.2.2.9),
+// and levels 1-8 are kept for prioritized services (TS 29.513 table 7.3.3-2 NOTE 1).
 func buildDefaultSessionRule(key string, ambr *models.Ambr, qos *models.SubscribedDefaultQos) *models.SessionRule {
 	authDefQos := models.NewAuthorizedDefaultQos()
 	sessionRule := models.NewSessionRule(key)
-	if ambr != nil && qos != nil {
+	if qos != nil {
+		arp := qos.GetArp()
 		authDefQos.SetVar5qi(qos.GetVar5qi())
-		authDefQos.SetArp(qos.GetArp())
-		sessionRule.SetAuthDefQos(*authDefQos)
+		authDefQos.SetArp(*util.CopyArp(&arp))
+	} else {
+		authDefQos.SetVar5qi(5)
+		authDefQos.SetArp(*util.DefaultArp())
+	}
+	sessionRule.SetAuthDefQos(*authDefQos)
+	if ambr != nil {
 		sessionRule.SetAuthSessAmbr(*ambr)
 	} else {
-		arp := models.NewArpWithDefaults()
-		arp.SetPriorityLevel(1)
-		authDefQos.SetVar5qi(5)
-		authDefQos.SetArp(*arp)
-		sessionRule.SetAuthDefQos(*authDefQos)
 		sessionRule.SetAuthSessAmbr(models.Ambr{
 			Downlink: defaultFallbackAmbrRate,
 			Uplink:   defaultFallbackAmbrRate,
@@ -561,8 +574,7 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				pccRule := util.CreatePccRule(id, req.GetPrecedence(), infos, "")
 				// Add Traffic control Data
 				tcData := util.CreateTcData(id, "", "")
-				// TODO: ARP use real Data
-				qosData := util.CreateQosData(id, req.ReqQos.Var5qi, 15)
+				qosData := util.CreateQosData(id, req.ReqQos.Var5qi, resolvePolicyArp(smPolicy))
 				// TODO: Set MBR
 				gbrDl, gbrUl, err := smPolicy.DecreaseRemainGBR(qosData.GetQosId(), req.ReqQos)
 				if err != nil {

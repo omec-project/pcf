@@ -65,16 +65,80 @@ func CreatePccRule(id, precedence int32, flowInfo []models.FlowInformation, appI
 	return rule
 }
 
-func CreateQosData(id, var5qi, arpPriority int32) models.QosData {
+// DefaultArp returns the ARP the PCF applies when neither the subscription nor an existing
+// session rule gives one: the lowest priority level, which may not pre-empt and may be
+// pre-empted. TS 29.513 clause 7.3.3 leaves the ARP to operator policy, and table 7.3.3-2
+// NOTE 1 reserves priority levels 1-8 for services authorized to receive prioritized treatment.
+func DefaultArp() *models.Arp {
 	arp := models.NewArpWithDefaults()
-	arp.SetPriorityLevel(arpPriority)
+	arp.SetPriorityLevel(maxArpPriorityLevel)
 	arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
-	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
-	qosData := models.QosData{}
-	qosData.SetQosId(getQosId(id))
+	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	return arp
+}
+
+// Bounds of ArpPriorityLevel, "within the range 1 to 15" (TS 29.571 clause 5.5.2).
+const (
+	minArpPriorityLevel = 1
+	maxArpPriorityLevel = 15
+)
+
+// CopyArp returns a copy of arp that shares no memory with it, or nil when arp is nil. Every
+// attribute of an ARP is mandatory (TS 29.571 clause 5.5.4.1), so one that is absent or not valid,
+// such as a priority level outside 1 to 15 (TS 29.571 clause 5.5.2), is replaced by the one of
+// DefaultArp and the copy can be sent.
+func CopyArp(arp *models.Arp) *models.Arp {
+	if arp == nil {
+		return nil
+	}
+	cp := DefaultArp()
+	if priority, ok := arp.GetPriorityLevelOk(); ok && priority != nil &&
+		*priority >= minArpPriorityLevel && *priority <= maxArpPriorityLevel {
+		cp.SetPriorityLevel(*priority)
+	} else {
+		logger.UtilLog.Warnf("ARP priority level absent or outside %d-%d, using %d",
+			minArpPriorityLevel, maxArpPriorityLevel, cp.GetPriorityLevel())
+	}
+	if preemptCap := arp.GetPreemptCap(); preemptCap.IsValid() {
+		cp.SetPreemptCap(preemptCap)
+	} else {
+		logger.UtilLog.Warnf("ARP pre-emption capability %q not valid, using %q", preemptCap, cp.GetPreemptCap())
+	}
+	if preemptVuln := arp.GetPreemptVuln(); preemptVuln.IsValid() {
+		cp.SetPreemptVuln(preemptVuln)
+	} else {
+		logger.UtilLog.Warnf("ARP pre-emption vulnerability %q not valid, using %q", preemptVuln, cp.GetPreemptVuln())
+	}
+	return cp
+}
+
+// ArpWithPriority returns a copy of arp with its priority level replaced and its pre-emption
+// capability and vulnerability kept, or nil when arp is nil. A priority outside 1 to 15
+// (TS 29.571 clause 5.5.2) is not a priority level, and the copy keeps the one of arp.
+func ArpWithPriority(arp *models.Arp, priority int32) *models.Arp {
+	cp := CopyArp(arp)
+	if cp == nil {
+		return nil
+	}
+	if priority >= minArpPriorityLevel && priority <= maxArpPriorityLevel {
+		cp.SetPriorityLevel(priority)
+	} else {
+		logger.UtilLog.Warnf("ARP priority level %d outside %d-%d, keeping %d",
+			priority, minArpPriorityLevel, maxArpPriorityLevel, cp.GetPriorityLevel())
+	}
+	return cp
+}
+
+// CreateQosData creates the QoS data decision of a PCC rule with the given 5QI and a copy of arp,
+// or DefaultArp when arp is nil.
+func CreateQosData(id, var5qi int32, arp *models.Arp) models.QosData {
+	if arp == nil {
+		arp = DefaultArp()
+	}
+	qosData := models.NewQosData(getQosId(id))
 	qosData.SetVar5qi(var5qi)
-	qosData.SetArp(*arp)
-	return qosData
+	qosData.SetArp(*CopyArp(arp))
+	return *qosData
 }
 
 func CreateTcData(id int32, fullID string, flowStatus models.FlowStatus) *models.TrafficControlData {

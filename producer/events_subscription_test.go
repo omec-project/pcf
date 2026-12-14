@@ -206,3 +206,27 @@ func TestModAppSessionQosNotifSendsTheNewQncToTheSmf(t *testing.T) {
 		t.Errorf("SMF received %d notifications, want 1", got)
 	}
 }
+
+// An access type change notification for a session whose SM policy context has no access type or
+// RAT type leaves both out, instead of sending them as empty strings.
+func TestEventsSubscAccessTypeChangeLeavesOutAnAbsentAccessType(t *testing.T) {
+	const id = "app-acty-1"
+	smPolicy := establishedSession(t, nil, models.NewSmPolicyDecision())
+	appSessionOn(t, smPolicy, id)
+	smPolicy.PolicyContext.AccessType = nil
+	smPolicy.PolicyContext.RatType = nil
+
+	resp, _, problem := putEventsSubsc(id, subscribeTo(models.AFEVENTPCF_ACCESS_TYPE_CHANGE))
+	if problem != nil {
+		t.Fatalf("unexpected problem details: %+v", problem)
+	}
+	if resp.EventsNotification == nil {
+		t.Fatal("no immediate notification")
+	}
+	if resp.EventsNotification.HasAccessType() {
+		t.Errorf("accessType = %q, want it left out", resp.EventsNotification.GetAccessType())
+	}
+	if resp.EventsNotification.HasRatType() {
+		t.Errorf("ratType = %q, want it left out", resp.EventsNotification.GetRatType())
+	}
+}

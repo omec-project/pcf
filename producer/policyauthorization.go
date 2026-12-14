@@ -256,6 +256,53 @@ func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.Medi
 	return medComp
 }
 
+// mcpttPreemptionFeature is the number of the "MCPTT-Preemption" feature of the
+// Npcf_PolicyAuthorization service (TS 29.514 clause 5.8, table 5.8-1).
+const mcpttPreemptionFeature = 12
+
+// resolvePolicyArp returns a copy of the ARP that new PCC rules of smPolicy start from. TS 29.513
+// clause 7.3.3 table 7.3.3-2 has the ARP of a PCC rule "as defined by operator specific algorithm"
+// when an operator policy exists, so the ARP of the default QoS the PCF authorized for the session,
+// which carries the operator's per-IMSI configuration, comes first (TS 29.512 clause 4.2.2.6). The
+// subscribed default QoS ARP the SMF provided follows, then util.DefaultArp.
+func resolvePolicyArp(smPolicy *pcfContext.UeSmPolicyData) *models.Arp {
+	if smPolicy == nil {
+		return util.DefaultArp()
+	}
+	if smPolicy.PolicyDecision != nil {
+		sessRules := smPolicy.PolicyDecision.GetSessRules()
+		for _, id := range slices.Sorted(maps.Keys(sessRules)) {
+			if authDefQos, ok := sessRules[id].GetAuthDefQosOk(); ok && authDefQos.HasArp() {
+				arp := authDefQos.GetArp()
+				return util.CopyArp(&arp)
+			}
+		}
+	}
+	if smPolicy.PolicyContext != nil && smPolicy.PolicyContext.HasSubsDefQos() {
+		subsDefQos := smPolicy.PolicyContext.GetSubsDefQos()
+		arp := subsDefQos.GetArp()
+		return util.CopyArp(&arp)
+	}
+	return util.DefaultArp()
+}
+
+// applyMediaComponentPreemption sets on arp the pre-emption capability and vulnerability that
+// medComp suggests, if any, and returns arp. The suggestion belongs to the "MCPTT-Preemption"
+// feature (TS 29.514 clause 4.2.2.21), so it is applied only when suppFeat, the features
+// negotiated for the application session, include that feature; otherwise arp is left as it is.
+func applyMediaComponentPreemption(arp *models.Arp, medComp *models.MediaComponent, suppFeat string) *models.Arp {
+	if arp == nil || medComp == nil || !util.CheckSuppFeat(suppFeat, mcpttPreemptionFeature) {
+		return arp
+	}
+	if preemptCap, ok := medComp.GetPreemptCapOk(); ok {
+		arp.SetPreemptCap(*preemptCap)
+	}
+	if preemptVuln, ok := medComp.GetPreemptVulnOk(); ok {
+		arp.SetPreemptVuln(*preemptVuln)
+	}
+	return arp
+}
+
 // transferMedSubCompsRm converts the sub components of a media component of a modification. A sub component
 // the merge patch sets to null is removed, and so is not among them.
 func transferMedSubCompsRm(medSubCompsRm map[string]*models.MediaSubComponentRm) map[string]models.MediaSubComponent {
@@ -483,7 +530,6 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 
 	if ascReqData.Get().HasMedComponents() {
 		// Handle Pcc rules
-		var arp int32 = 1
 		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
 		logger.PolicyAuthorizationLog.Infof("processing %d MediaComponents", len(ascReqData.Get().GetMedComponents()))
 		medComps := ascReqData.Get().GetMedComponents()
@@ -519,7 +565,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 					}
 				}
 				if tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, &medComp, medSubCompsList, var5qi, allFlowInfos, 0,
-					pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds}); problemDetail != nil {
+					pendingMedia{comps: medComps, ruleIDs: relatedPccRuleIds}, nSuppFeat); problemDetail != nil {
 					return nil, "", problemDetail
 				} else {
 					pccRule = tempPccRule
@@ -557,8 +603,8 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 				}
 				pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, maxPrecedence+1, nil, appID)
 
-				// Set QoS Data
-				// TODO: use real ARP
+				// Set QoS Data: the policy's ARP with the pre-emption the media component suggests
+				arp := applyMediaComponentPreemption(resolvePolicyArp(smPolicy), &medComp, nSuppFeat)
 				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, arp)
 				logger.PolicyAuthorizationLog.Debugf("created QoS Data with QosID: %s, 5QI: %d, ARP: %d", qosData.GetQosId(), qosData.GetVar5qi(), qosData.Arp.GetPriorityLevel())
 
@@ -810,6 +856,7 @@ func handleCombinedMediaSubComponents(
 	flowInfos []models.FlowInformation,
 	precedence int32,
 	pending pendingMedia,
+	suppFeat string,
 ) (*models.PccRule, *models.ProblemDetails) {
 	/* //Below section used for debug purpose
 	// Print all existing PCC Rule IDs before creating new ones
@@ -859,9 +906,15 @@ func handleCombinedMediaSubComponents(
 		// Create new PCC Rule (TS 29.214: QoS and PCC Rule handling)
 		pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, precedence, nil, "")
 		logger.PolicyAuthorizationLog.Infof("created new PCC Rule ID [%s]", pccRule.GetPccRuleId())
-		qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, 8)
-		qosData.Arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
-		qosData.Arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+		// The ARP of a media flow described by sub components: priority level 8, may pre-empt and is
+		// not pre-emptable, unless the media component suggests its own pre-emption values and suppFeat,
+		// the features negotiated for the application session, include "MCPTT-Preemption"
+		// (TS 29.514 clause 4.2.2.21).
+		arp := models.NewArpWithDefaults()
+		arp.SetPriorityLevel(8)
+		arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
+		arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+		qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, applyMediaComponentPreemption(arp, medComp, suppFeat))
 		logger.PolicyAuthorizationLog.Infof("created QosData ID [%s] (5QI=%d)", qosData.GetQosId(), var5qi)
 
 		// For a GBR flow, update QoS according to MediaSubComponents
@@ -1425,7 +1478,7 @@ func ModAppSessionContextProcedure(appSessID string,
 					medSubCompsList = append(medSubCompsList, medSubComp)
 				}
 				tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, medComp,
-					medSubCompsList, var5qi, allFlowInfos, precedenceFor(compN), pending)
+					medSubCompsList, var5qi, allFlowInfos, precedenceFor(compN), pending, appSessCtx.AscRespData.GetSuppFeat())
 				if problemDetail != nil {
 					return problemDetail, nil
 				}
@@ -1452,9 +1505,9 @@ func ModAppSessionContextProcedure(appSessID string,
 			_, existingPccRule, found := util.GetPccRuleByAfAppId(smPolicy.PolicyDecision.GetPccRules(), appID)
 			if !found { // create new pcc rule
 				pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, precedenceFor(compN), nil, appID)
-				// Set QoS Data
-				// TODO: use real arp
-				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, 8)
+				// Set QoS Data: the policy's ARP with the pre-emption the media component suggests
+				arp := applyMediaComponentPreemption(resolvePolicyArp(smPolicy), medComp, appSessCtx.AscRespData.GetSuppFeat())
+				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, arp)
 				if pcfContext.IsStandardisedGbr5QI(var5qi) {
 					// update Qos Data according to request BitRate
 					var ul, dl bool
@@ -1892,8 +1945,12 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 				Event: models.AFEVENTPCF_ACCESS_TYPE_CHANGE,
 			}
 			appSessCtx.EvsNotif.EvNotifs = append(appSessCtx.EvsNotif.EvNotifs, afNotif)
-			appSessCtx.EvsNotif.SetAccessType(smPolicy.PolicyContext.GetAccessType())
-			appSessCtx.EvsNotif.SetRatType(smPolicy.PolicyContext.GetRatType())
+			if accessType, ok := smPolicy.PolicyContext.GetAccessTypeOk(); ok {
+				appSessCtx.EvsNotif.SetAccessType(*accessType)
+			}
+			if ratType, ok := smPolicy.PolicyContext.GetRatTypeOk(); ok {
+				appSessCtx.EvsNotif.SetRatType(*ratType)
+			}
 		}
 	}
 	if len(appSessCtx.EvsNotif.GetEvNotifs()) == 0 {

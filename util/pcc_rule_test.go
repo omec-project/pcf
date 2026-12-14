@@ -77,3 +77,108 @@ func TestGetPccRuleByFlowInfosTellsTheDirectionsApart(t *testing.T) {
 		t.Errorf("a flow with traffic class b8fc found rule %+v, whose flow has none", rule)
 	}
 }
+
+func newTestArp(priority int32, preemptCap models.PreemptionCapability, preemptVuln models.PreemptionVulnerability) *models.Arp {
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(priority)
+	arp.SetPreemptCap(preemptCap)
+	arp.SetPreemptVuln(preemptVuln)
+	return arp
+}
+
+func TestArpWithPriorityPreservesPreemption(t *testing.T) {
+	src := newTestArp(9, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+
+	arp := ArpWithPriority(src, 3)
+	if arp == nil {
+		t.Fatal("expected an ARP, got nil")
+	}
+	if got := arp.GetPriorityLevel(); got != 3 {
+		t.Errorf("priority level: got %d, want 3", got)
+	}
+	if got := arp.GetPreemptCap(); got != models.PREEMPTIONCAPABILITY_MAY_PREEMPT {
+		t.Errorf("pre-emption capability: got %q, want MAY_PREEMPT", got)
+	}
+	if got := arp.GetPreemptVuln(); got != models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE {
+		t.Errorf("pre-emption vulnerability: got %q, want NOT_PREEMPTABLE", got)
+	}
+	if got := src.GetPriorityLevel(); got != 9 {
+		t.Errorf("source ARP changed: priority level %d, want 9", got)
+	}
+	if ArpWithPriority(nil, 3) != nil {
+		t.Error("expected nil for a nil ARP")
+	}
+}
+
+// An ARP without pre-emption values cannot be sent (both are mandatory, TS 29.571 clause 5.5.4.1),
+// so the copy fills them in from DefaultArp.
+func TestCopyArpFillsInMissingPreemption(t *testing.T) {
+	src := models.NewArpWithDefaults()
+	src.SetPriorityLevel(4)
+
+	arp := CopyArp(src)
+	def := DefaultArp()
+	if got := arp.GetPriorityLevel(); got != 4 {
+		t.Errorf("priority level: got %d, want 4", got)
+	}
+	if arp.GetPreemptCap() != def.GetPreemptCap() || arp.GetPreemptVuln() != def.GetPreemptVuln() {
+		t.Errorf("pre-emption: got %q/%q, want %q/%q", arp.GetPreemptCap(), arp.GetPreemptVuln(),
+			def.GetPreemptCap(), def.GetPreemptVuln())
+	}
+}
+
+func TestCreateQosDataUsesTheGivenArpOrTheDefault(t *testing.T) {
+	arp := newTestArp(6, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+	qosData := CreateQosData(1, 9, arp)
+	if got := qosData.GetArp(); !sameArp(&got, arp) {
+		t.Errorf("ARP: got %+v, want %+v", qosData.GetArp(), *arp)
+	}
+	qosData.Arp.SetPriorityLevel(1)
+	if got := arp.GetPriorityLevel(); got != 6 {
+		t.Errorf("QoS data shares the ARP it was given: priority level %d, want 6", got)
+	}
+
+	qosData = CreateQosData(2, 9, nil)
+	def := DefaultArp()
+	if got := qosData.GetArp(); !sameArp(&got, def) {
+		t.Errorf("ARP without one given: got %+v, want %+v", qosData.GetArp(), *def)
+	}
+}
+
+// sameArp compares two ARPs attribute by attribute. util.CompareViaJSON cannot be used for them: it
+// reads exported fields only, and the priority level is an openapi.NullableInt32, whose fields are
+// all unexported, so every priority level would compare equal.
+func sameArp(a, b *models.Arp) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	aPrio, aSet := a.GetPriorityLevelOk()
+	bPrio, bSet := b.GetPriorityLevelOk()
+	if aSet != bSet || (aSet && (aPrio == nil) != (bPrio == nil)) || (aPrio != nil && bPrio != nil && *aPrio != *bPrio) {
+		return false
+	}
+	return a.GetPreemptCap() == b.GetPreemptCap() && a.GetPreemptVuln() == b.GetPreemptVuln()
+}
+
+// A priority level outside 1 to 15 (TS 29.571 clause 5.5.2) is not copied: CopyArp uses the one of
+// DefaultArp, and ArpWithPriority keeps the one of the ARP it was given.
+func TestArpPriorityLevelOutOfRange(t *testing.T) {
+	for _, priority := range []int32{0, -1, 16, 99} {
+		src := newTestArp(priority, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+		want := newTestArp(DefaultArp().GetPriorityLevel(), models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+		if got := CopyArp(src); !sameArp(got, want) {
+			t.Errorf("CopyArp with priority level %d: got %+v, want %+v", priority, got, want)
+		}
+
+		base := newTestArp(6, models.PREEMPTIONCAPABILITY_NOT_PREEMPT, models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+		if got := ArpWithPriority(base, priority); !sameArp(got, base) {
+			t.Errorf("ArpWithPriority with priority level %d: got %+v, want %+v", priority, got, base)
+		}
+	}
+	for _, priority := range []int32{1, 15} {
+		src := newTestArp(priority, models.PREEMPTIONCAPABILITY_MAY_PREEMPT, models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+		if got := CopyArp(src); !sameArp(got, src) {
+			t.Errorf("CopyArp with priority level %d: got %+v, want %+v", priority, got, src)
+		}
+	}
+}
