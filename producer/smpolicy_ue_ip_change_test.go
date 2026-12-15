@@ -364,6 +364,57 @@ func TestSessionBindingBindsOnlyToTheUeTheSupiNames(t *testing.T) {
 	}
 }
 
+// A request whose GPSI is not that of the UE does not bind to that UE's session, whether the UE was
+// found by the SUPI the request names or, naming none, by its address: all the parameters provided
+// have to match, the UE identity among them (TS 29.513 clause 6.2). A UE whose GPSI the PCF never
+// learned is not ruled out by it.
+func TestSessionBindingRejectsAConflictingGpsi(t *testing.T) {
+	const (
+		supi     = "imsi-001010123456854" // a UE whose GPSI the PCF has
+		unknown  = "imsi-001010123456855" // a UE whose GPSI it does not have
+		gpsi     = "msisdn-15550100"
+		other    = "msisdn-15550101"
+		address  = "10.45.2.1"
+		address2 = "10.45.2.2"
+	)
+	ue, _ := newSessionBoundToAddress(t, supi, address)
+	ue.Gpsi = gpsi
+	newSessionBoundToAddress(t, unknown, address2)
+	bind := func(supi, gpsi, ipv4 string) (*pcfContext.UeSmPolicyData, error) {
+		req := &models.AppSessionContextReqData{UeIpv4: new(ipv4), Dnn: new(testDnn), SliceInfo: &testSnssai}
+		if supi != "" {
+			req.SetSupi(supi)
+		}
+		if gpsi != "" {
+			req.SetGpsi(gpsi)
+		}
+		return pcfContext.PCF_Self().SessionBinding(req)
+	}
+
+	if policy, err := bind(supi, other, address); err == nil {
+		t.Errorf("bound %s's session to a request naming its SUPI and another GPSI", policy.PolicyContext.GetSupi())
+	}
+	if policy, err := bind("", other, address); err == nil {
+		t.Errorf("bound %s's session to a request naming only another GPSI", policy.PolicyContext.GetSupi())
+	}
+	for _, tc := range []struct{ supi, gpsi, ipv4, want string }{
+		{supi, gpsi, address, supi},
+		{"", gpsi, address, supi},
+		{supi, "", address, supi},
+		{unknown, other, address2, unknown},
+		{"", other, address2, unknown},
+	} {
+		policy, err := bind(tc.supi, tc.gpsi, tc.ipv4)
+		if err != nil || policy == nil {
+			t.Errorf("SUPI %q GPSI %q address %s did not bind (err %v)", tc.supi, tc.gpsi, tc.ipv4, err)
+			continue
+		}
+		if got := policy.PolicyContext.GetSupi(); got != tc.want {
+			t.Errorf("SUPI %q GPSI %q address %s bound %s's session, want %s's", tc.supi, tc.gpsi, tc.ipv4, got, tc.want)
+		}
+	}
+}
+
 // The 3GPP PS Data Off status the SMF reports is stored by value, and a PS_DA_OFF report that does
 // not carry it is refused and leaves the stored one: it is what the trigger is evaluated against
 // later (TS 29.512 clause 4.2.4.8, NOTE 1). The status was compared and copied as a pointer, so such

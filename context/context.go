@@ -283,6 +283,9 @@ func (c *PCFContext) SessionBinding(req *models.AppSessionContextReqData) (*UeSm
 			return nil, fmt.Errorf("no UE with the SUPI the request names")
 		}
 		selectedUE = val.(*UeContext)
+		if !gpsiMatches(selectedUE, req.GetGpsi()) {
+			return nil, fmt.Errorf("the GPSI the request names is not that of the UE its SUPI names")
+		}
 	}
 
 	if req.GetGpsi() != "" && selectedUE == nil {
@@ -300,9 +303,13 @@ func (c *PCFContext) SessionBinding(req *models.AppSessionContextReqData) (*UeSm
 		policy, err = ueSMPolicyFindByAppSessionContext(selectedUE, req)
 	} else {
 		// Stop at the first UE holding a matching session. Carrying on would let every UE visited
-		// after it overwrite the result, leaving whichever UE the pool visits last.
+		// after it overwrite the result, leaving whichever UE the pool visits last. A UE whose GPSI
+		// is not the one the request names is no candidate.
 		c.UePool.Range(func(key, value any) bool {
 			ue := value.(*UeContext)
+			if !gpsiMatches(ue, req.GetGpsi()) {
+				return true
+			}
 			policy, err = ueSMPolicyFindByAppSessionContext(ue, req)
 			return policy == nil
 		})
@@ -311,6 +318,13 @@ func (c *PCFContext) SessionBinding(req *models.AppSessionContextReqData) (*UeSm
 		err = fmt.Errorf("no SM policy found")
 	}
 	return policy, err
+}
+
+// gpsiMatches reports whether a GPSI an AF request names can be that of ue. The UE identity is
+// compared only if available (TS 29.513 clause 6.2), so a request that names none, or a UE whose
+// GPSI the PCF never learned, does not conflict.
+func gpsiMatches(ue *UeContext, gpsi string) bool {
+	return gpsi == "" || ue.Gpsi == "" || ue.Gpsi == gpsi
 }
 
 // SetDefaultUdrURI ... function to set DefaultUdrURI
