@@ -720,10 +720,7 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				errCause = "Access Type is empty in Trigger AC_TY_CH"
 				break
 			}
-			// if request.AccessType == models.AccessType__3_GPP_ACCESS && smPolicyContext.Var3gppPsDataOffStatus {
-			// TODO: Handle Data off Status
-			// Block Session Service except for Exempt Serice which is described in TS22011, TS 23221
-			// }
+			// TODO: activate or deactivate 3GPP PS Data Off handling (TS 29.512 clause 4.2.4.8).
 			// Assigned, not set: a request without an access type clears the session's, and there is no
 			// accessor that unsets it.
 			accessType, _ := request.GetAccessTypeOk()
@@ -786,15 +783,15 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 			// request.CreditManageStatus
 		case models.POLICYCONTROLREQUESTTRIGGER_PS_DA_OFF:
 			// 3GPP PS Data Off status changed (subsclause 4.2.4.8, 5.8 in TS29512) (always)
-			if smPolicyContext.Var3gppPsDataOffStatus != request.Var3gppPsDataOffStatus {
-				// TODO: Handle Data off Status
-				// if request.Var3gppPsDataOffStatus {
-				// Block Session Service except for Exempt Serice which is described in TS22011, TS 23221
-				// } else {
-				// UnBlock Session Service
-				// }
-				smPolicyContext.Var3gppPsDataOffStatus = request.Var3gppPsDataOffStatus
+			// The SMF reports the status the UE indicated (TS 29.512 clause 4.2.4.8). The stored one is what
+			// the AC_TY_CH trigger is evaluated against later, so a report without it leaves it as it was.
+			status, ok := request.GetVar3gppPsDataOffStatusOk()
+			if !ok {
+				errCause = "3gppPsDataOffStatus is nil in Trigger PS_DA_OFF"
+				break
 			}
+			// TODO: activate or deactivate 3GPP PS Data Off handling (TS 29.512 clause 4.2.4.8).
+			smPolicyContext.SetVar3gppPsDataOffStatus(*status)
 		case models.POLICYCONTROLREQUESTTRIGGER_DEF_QOS_CH:
 			// Default QoS Change (subsclause 4.2.4.5 in TS29512) (always)
 			subsDefQos, ok := request.GetSubsDefQosOk()

@@ -325,3 +325,74 @@ func TestSessionBindingByAddressFindsTheUeAmongSeveral(t *testing.T) {
 		}
 	}
 }
+
+// An application function that names a SUPI binds only to a session of that UE: every parameter
+// the request provides has to match (TS 29.513 clause 6.2). The SUPI was looked up as a *string
+// in a pool keyed by string, so it never matched, and the request fell through to the search of
+// every UE by address, which bound it to whichever UE held that address.
+func TestSessionBindingBindsOnlyToTheUeTheSupiNames(t *testing.T) {
+	const (
+		holder    = "imsi-001010123456850" // holds the address the request names
+		named     = "imsi-001010123456851" // the UE the request names, at another address
+		unknown   = "imsi-001010123456852" // no UE
+		address   = "10.45.1.1"
+		elsewhere = "10.45.1.2"
+	)
+	newSessionBoundToAddress(t, holder, address)
+	newSessionBoundToAddress(t, named, elsewhere)
+	bind := func(supi, ipv4 string) (*pcfContext.UeSmPolicyData, error) {
+		return pcfContext.PCF_Self().SessionBinding(&models.AppSessionContextReqData{
+			Supi:      new(supi),
+			UeIpv4:    new(ipv4),
+			Dnn:       new(testDnn),
+			SliceInfo: &testSnssai,
+		})
+	}
+
+	if policy, err := bind(named, address); err == nil {
+		t.Errorf("bound %s's session to a request naming %s", policy.PolicyContext.GetSupi(), named)
+	}
+	if policy, err := bind(unknown, address); err == nil {
+		t.Errorf("bound %s's session to a request naming a SUPI the PCF does not know", policy.PolicyContext.GetSupi())
+	}
+	policy, err := bind(named, elsewhere)
+	if err != nil || policy == nil {
+		t.Fatalf("a request naming %s and its address did not bind (err %v)", named, err)
+	}
+	if got := policy.PolicyContext.GetSupi(); got != named {
+		t.Errorf("bound %s's session, want %s's", got, named)
+	}
+}
+
+// The 3GPP PS Data Off status the SMF reports is stored by value, and a PS_DA_OFF report that does
+// not carry it is refused and leaves the stored one: it is what the trigger is evaluated against
+// later (TS 29.512 clause 4.2.4.8, NOTE 1). The status was compared and copied as a pointer, so such
+// a report cleared it.
+func TestPsDataOffReportKeepsTheStoredStatus(t *testing.T) {
+	ue, smPolicyID := newSessionBoundTo(t, "imsi-001010123456853")
+	stored := ue.SmPolicyData[smPolicyID].PolicyContext
+	stored.SetVar3gppPsDataOffStatus(true)
+	report := func(status *bool) *models.ProblemDetails {
+		req := models.SmPolicyUpdateContextData{
+			RepPolicyCtrlReqTriggers: []models.PolicyControlRequestTrigger{models.POLICYCONTROLREQUESTTRIGGER_PS_DA_OFF},
+		}
+		if status != nil {
+			req.SetVar3gppPsDataOffStatus(*status)
+		}
+		_, problem := updateSmPolicyContextProcedure(req, smPolicyID)
+		return problem
+	}
+
+	if problem := report(nil); problem == nil {
+		t.Error("a PS_DA_OFF report without the status was accepted")
+	}
+	if !stored.HasVar3gppPsDataOffStatus() || !stored.GetVar3gppPsDataOffStatus() {
+		t.Fatal("a PS_DA_OFF report without the status cleared the stored one")
+	}
+	if problem := report(new(false)); problem != nil {
+		t.Fatalf("a PS_DA_OFF report was refused: %+v", problem)
+	}
+	if !stored.HasVar3gppPsDataOffStatus() || stored.GetVar3gppPsDataOffStatus() {
+		t.Error("the reported status false was not stored")
+	}
+}

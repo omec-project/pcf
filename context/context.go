@@ -274,10 +274,15 @@ func (c *PCFContext) SessionBinding(req *models.AppSessionContextReqData) (*UeSm
 	var policy *UeSmPolicyData
 	var err error
 
-	if req.GetSupi() != "" {
-		if val, exist := c.UePool.Load(req.Supi); exist {
-			selectedUE = val.(*UeContext)
+	// Every parameter the request provides has to match the PDU session, the UE identity among them
+	// (TS 29.513 clause 6.2), so a request that names a SUPI binds only to a session of that UE, and
+	// to none if the PCF has no UE with it.
+	if supi := req.GetSupi(); supi != "" {
+		val, exist := c.UePool.Load(supi)
+		if !exist {
+			return nil, fmt.Errorf("no UE with the SUPI the request names")
 		}
+		selectedUE = val.(*UeContext)
 	}
 
 	if req.GetGpsi() != "" && selectedUE == nil {
