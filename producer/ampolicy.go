@@ -76,12 +76,12 @@ func GetPoliciesPolAssoIdProcedure(polAssoId string) (*models.PolicyAssociation,
 		rsp.SetRfsp(amPolicyData.Rfsp)
 	}
 	if amPolicyData.ServAreaRes != nil {
-		rsp.ServAreaRes = amPolicyData.ServAreaRes
+		rsp.SetServAreaRes(*amPolicyData.ServAreaRes)
 	}
 	if amPolicyData.Triggers != nil {
-		rsp.Triggers = amPolicyData.Triggers
+		rsp.SetTriggers(amPolicyData.Triggers)
 		if slices.Contains(amPolicyData.Triggers, models.REQUESTTRIGGER_PRA_CH) {
-			rsp.Pras = &amPolicyData.Pras
+			rsp.SetPras(amPolicyData.Pras)
 		}
 	}
 	return &rsp, nil
@@ -117,27 +117,27 @@ func UpdatePostPoliciesPolAssoIdProcedure(polAssoId string,
 	if policyAssociationUpdateRequest.GetNotificationUri() != "" {
 		amPolicyData.NotificationUri = policyAssociationUpdateRequest.GetNotificationUri()
 	}
-	if policyAssociationUpdateRequest.AltNotifIpv4Addrs != nil {
-		amPolicyData.AltNotifIpv4Addrs = policyAssociationUpdateRequest.AltNotifIpv4Addrs
+	if policyAssociationUpdateRequest.HasAltNotifIpv4Addrs() {
+		amPolicyData.AltNotifIpv4Addrs = policyAssociationUpdateRequest.GetAltNotifIpv4Addrs()
 	}
-	if policyAssociationUpdateRequest.AltNotifIpv6Addrs != nil {
-		amPolicyData.AltNotifIpv6Addrs = policyAssociationUpdateRequest.AltNotifIpv6Addrs
+	if policyAssociationUpdateRequest.HasAltNotifIpv6Addrs() {
+		amPolicyData.AltNotifIpv6Addrs = policyAssociationUpdateRequest.GetAltNotifIpv6Addrs()
 	}
-	for _, trigger := range policyAssociationUpdateRequest.Triggers {
+	for _, trigger := range policyAssociationUpdateRequest.GetTriggers() {
 		// TODO: Modify the value according to policies
 		switch trigger {
 		case models.REQUESTTRIGGER_LOC_CH:
 			// TODO: report to AF subscriber
-			if policyAssociationUpdateRequest.UserLoc == nil {
+			if !policyAssociationUpdateRequest.HasUserLoc() {
 				problemDetail := util.GetProblemDetail("UserLoc are nli", util.ERROR_REQUEST_PARAMETERS)
 				logger.AMpolicyLog.Warnln(
 					"UserLoc doesn't exist in Policy Association Requset Update while Triggers include LOC_CH")
 				return nil, problemDetail
 			}
-			amPolicyData.UserLoc = policyAssociationUpdateRequest.UserLoc
+			amPolicyData.UserLoc, _ = policyAssociationUpdateRequest.GetUserLocOk()
 			logger.AMpolicyLog.Infof("Ue[%s] UserLocation %+v", ue.Supi, amPolicyData.UserLoc)
 		case models.REQUESTTRIGGER_PRA_CH:
-			if policyAssociationUpdateRequest.PraStatuses == nil {
+			if !policyAssociationUpdateRequest.HasPraStatuses() {
 				problemDetail := util.GetProblemDetail("PraStatuses are nli", util.ERROR_REQUEST_PARAMETERS)
 				logger.AMpolicyLog.Warnln("PraStatuses doesn't exist in Policy Association",
 					"Requset Update while Triggers include PRA_CH")
@@ -145,17 +145,17 @@ func UpdatePostPoliciesPolAssoIdProcedure(polAssoId string,
 			}
 			for praId, praInfo := range policyAssociationUpdateRequest.GetPraStatuses() {
 				// TODO: report to AF subscriber
-				logger.AMpolicyLog.Infof("Policy Association Presence Id[%s] change state to %s", praId, praInfo.PresenceState)
+				logger.AMpolicyLog.Infof("Policy Association Presence Id[%s] change state to %s", praId, praInfo.GetPresenceState())
 			}
 		case models.REQUESTTRIGGER_SERV_AREA_CH:
-			if policyAssociationUpdateRequest.ServAreaRes == nil {
+			if !policyAssociationUpdateRequest.HasServAreaRes() {
 				problemDetail := util.GetProblemDetail("ServAreaRes are nli", util.ERROR_REQUEST_PARAMETERS)
 				logger.AMpolicyLog.Warnln("ServAreaRes doesn't exist in Policy Association",
 					"Requset Update while Triggers include SERV_AREA_CH")
 				return nil, problemDetail
 			} else {
-				amPolicyData.ServAreaRes = policyAssociationUpdateRequest.ServAreaRes
-				response.ServAreaRes = policyAssociationUpdateRequest.ServAreaRes
+				amPolicyData.ServAreaRes, _ = policyAssociationUpdateRequest.GetServAreaResOk()
+				response.SetServAreaRes(policyAssociationUpdateRequest.GetServAreaRes())
 			}
 		case models.REQUESTTRIGGER_RFSP_CH:
 			if policyAssociationUpdateRequest.GetRfsp() == 0 {
@@ -164,13 +164,13 @@ func UpdatePostPoliciesPolAssoIdProcedure(polAssoId string,
 				return nil, problemDetail
 			} else {
 				amPolicyData.Rfsp = policyAssociationUpdateRequest.GetRfsp()
-				response.Rfsp = policyAssociationUpdateRequest.Rfsp
+				response.SetRfsp(policyAssociationUpdateRequest.GetRfsp())
 			}
 		}
 	}
 	// TODO: handle TraceReq
 	// TODO: Change Request Trigger Policies if needed
-	response.Triggers = amPolicyData.Triggers
+	response.SetTriggers(amPolicyData.Triggers)
 	// TODO: Change Policies if needed
 	// rsp.Pras
 	return &response, nil
@@ -274,7 +274,7 @@ func PostPoliciesProcedure(polAssoId string,
 	if amPolicy.Rfsp != 0 {
 		response.SetRfsp(amPolicy.Rfsp)
 	}
-	response.SuppFeat = amPolicy.SuppFeat
+	response.SetSuppFeat(amPolicy.SuppFeat)
 	// TODO: add Reports
 	// rsp.Triggers
 	// rsp.Pras

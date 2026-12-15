@@ -250,13 +250,14 @@ func ueSMPolicyFindByAppSessionContext(ue *UeContext, req *models.AppSessionCont
 	var policy *UeSmPolicyData
 	var err error
 
+	sliceInfo, _ := req.GetSliceInfoOk()
 	if req.GetUeIpv4() != "" {
-		policy = ue.SMPolicyFindByIdentifiersIpv4(req.GetUeIpv4(), req.SliceInfo, req.GetDnn(), req.GetIpDomain())
+		policy = ue.SMPolicyFindByIdentifiersIpv4(req.GetUeIpv4(), sliceInfo, req.GetDnn(), req.GetIpDomain())
 		if policy == nil {
 			err = fmt.Errorf("can't find Ue with Ipv4[%s]", req.GetUeIpv4())
 		}
 	} else if req.GetUeIpv6() != "" {
-		policy = ue.SMPolicyFindByIdentifiersIpv6(req.GetUeIpv6(), req.SliceInfo, req.GetDnn())
+		policy = ue.SMPolicyFindByIdentifiersIpv6(req.GetUeIpv6(), sliceInfo, req.GetDnn())
 		if policy == nil {
 			err = fmt.Errorf("can't find Ue with Ipv6 prefix[%s]", req.GetUeIpv6())
 		}

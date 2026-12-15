@@ -82,7 +82,7 @@ var createPccPolicies = func(idGenerator *idgenerator.IDGenerator, policyControl
 		Sst: policyControlConfig.Snssai.GetSst(),
 	}
 	if sd, ok := policyControlConfig.Snssai.GetSdOk(); ok {
-		snssai.Sd = sd
+		snssai.SetSd(*sd)
 	}
 	pccPolicy := makePccPolicy(idGenerator, snssai, policyControlConfig.PccRules)
 	pccPolicies[SnssaiToKey(snssai)] = pccPolicy
@@ -113,7 +113,7 @@ func makePccPolicy(idGenerator *idgenerator.IDGenerator, snssai models.Snssai, p
 		if hasDefaultQosFlow(flowInfos) {
 			qos.SetDefQosFlowIndication(true)
 		}
-		pccPolicy.QosDecs[qos.QosId] = &qos
+		pccPolicy.QosDecs[qos.GetQosId()] = &qos
 
 		rule := models.NewPccRule(strconv.FormatInt(id, 10))
 		if pccrule.GetPrecedence() != 0 {
@@ -202,17 +202,18 @@ func makeQosDesc(id int64, pccQos nfConfigApi.PccQos) models.QosData {
 	if GbrDl, ok := pccQos.GetGbrDlOk(); ok {
 		qos.SetGbrDl(*GbrDl)
 	}
+	qosArp, _ := qos.GetArpOk()
 	switch pccQos.Arp.GetPreemptCap() {
 	case nfConfigApi.PREEMPTCAP_NOT_PREEMPT:
-		qos.Arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
+		qosArp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
 	case nfConfigApi.PREEMPTCAP_MAY_PREEMPT:
-		qos.Arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
+		qosArp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
 	}
 	switch pccQos.Arp.GetPreemptVuln() {
 	case nfConfigApi.PREEMPTVULN_NOT_PREEMPTABLE:
-		qos.Arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+		qosArp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
 	case nfConfigApi.PREEMPTVULN_PREEMPTABLE:
-		qos.Arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+		qosArp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
 	}
 	return *qos
 }
@@ -327,33 +328,33 @@ func (p PccPolicy) String() string {
 
 	builder.WriteString("PccRules:\n")
 	for name, rule := range p.PccRules {
-		fmt.Fprintf(&builder, "  PccRule[%v]: RuleId: %v, Precedence: %v\n", name, rule.PccRuleId, rule.Precedence)
-		for i, refQos := range rule.RefQosData {
+		fmt.Fprintf(&builder, "  PccRule[%v]: RuleId: %v, Precedence: %v\n", name, rule.GetPccRuleId(), rule.GetPrecedence())
+		for i, refQos := range rule.GetRefQosData() {
 			fmt.Fprintf(&builder, "    RefQosData[%v]: %s\n", i, refQos)
 		}
-		for i, refTc := range rule.RefTcData {
+		for i, refTc := range rule.GetRefTcData() {
 			fmt.Fprintf(&builder, "    RefTcData[%v]: %s\n", i, refTc)
 		}
 		for i, refChg := range rule.GetRefChgData() {
 			fmt.Fprintf(&builder, "    RefChgData[%v]: %s\n", i, refChg)
 		}
-		for i, flow := range rule.FlowInfos {
-			fmt.Fprintf(&builder, "    FlowInfo[%v]: FlowDesc: %v, TrafficClass: %v, FlowDir: %v\n", i, flow.FlowDescription, flow.TosTrafficClass, flow.FlowDirection)
+		for i, flow := range rule.GetFlowInfos() {
+			fmt.Fprintf(&builder, "    FlowInfo[%v]: FlowDesc: %v, TrafficClass: %v, FlowDir: %v\n", i, flow.GetFlowDescription(), flow.GetTosTrafficClass(), flow.GetFlowDirection())
 		}
 	}
 
 	builder.WriteString("QosDecs:\n")
 	for name, qos := range p.QosDecs {
 		fmt.Fprintf(&builder, "  QosDec[%v]: QosId: %v, 5Qi: %v, MaxbrUl: %v, MaxbrDl: %v, GbrDl: %v, GbrUl: %v, PriorityLevel: %v\n",
-			name, qos.QosId, qos.Var5qi, qos.MaxbrUl, qos.MaxbrDl, qos.GbrDl, qos.GbrUl, qos.PriorityLevel)
-		if qos.Arp != nil {
-			fmt.Fprintf(&builder, "    Arp: PL: %v, PC: %v, PV: %v\n", qos.Arp.PriorityLevel, qos.Arp.PreemptCap, qos.Arp.PreemptVuln)
+			name, qos.GetQosId(), qos.GetVar5qi(), qos.GetMaxbrUl(), qos.GetMaxbrDl(), qos.GetGbrDl(), qos.GetGbrUl(), qos.GetPriorityLevel())
+		if arp, ok := qos.GetArpOk(); ok {
+			fmt.Fprintf(&builder, "    Arp: PL: %v, PC: %v, PV: %v\n", arp.GetPriorityLevel(), arp.GetPreemptCap(), arp.GetPreemptVuln())
 		}
 	}
 
 	builder.WriteString("TrafficControlDecs:\n")
 	for name, tr := range p.TraffContDecs {
-		fmt.Fprintf(&builder, "  TrafficDec[%v]: TcId: %v, FlowStatus: %v\n", name, tr.TcId, tr.FlowStatus)
+		fmt.Fprintf(&builder, "  TrafficDec[%v]: TcId: %v, FlowStatus: %v\n", name, tr.GetTcId(), tr.GetFlowStatus())
 	}
 
 	builder.WriteString("ChargingDecs:\n")

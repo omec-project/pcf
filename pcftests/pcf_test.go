@@ -427,7 +427,7 @@ func TestCreateSubscriptionFail(t *testing.T) {
 				return parameters[i].nrfSubscriptionData, parameters[i].subscriptionProblem, parameters[i].subscriptionError
 			}
 			_, err := consumer.SendNfDiscoveryToNrf(context.Background(), "testNRFUri", testNfTypeUDR, "PCF", param)
-			val, _ := pcfContext.PCF_Self().NfStatusSubscriptions.Load(udrProfile.NfInstanceId)
+			val, _ := pcfContext.PCF_Self().NfStatusSubscriptions.Load(udrProfile.GetNfInstanceId())
 			if val != parameters[i].expectedSubscriptionId {
 				t.Errorf("Subscription ID mismatch. got = %v, want = %v (Correct Subscription ID is not stored in the PCF context)",
 					val, parameters[i].expectedSubscriptionId)
@@ -442,7 +442,7 @@ func TestCreateSubscriptionFail(t *testing.T) {
 					callCountSendCreateSubscription, parameters[i].expectedCallCountSendCreateSubscription)
 			}
 			callCountSendCreateSubscription = 0
-			pcfContext.PCF_Self().NfStatusSubscriptions.Delete(udrProfile.NfInstanceId)
+			pcfContext.PCF_Self().NfStatusSubscriptions.Delete(udrProfile.GetNfInstanceId())
 		})
 	}
 }

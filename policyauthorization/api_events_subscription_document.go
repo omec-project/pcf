@@ -74,7 +74,7 @@ func HTTPUpdateEventsSubsc(c *gin.Context) {
 		return
 	}
 
-	if eventsSubscReqData.Events == nil || eventsSubscReqData.GetNotifUri() == "" {
+	if eventsSubscReqData.GetEvents() == nil || eventsSubscReqData.GetNotifUri() == "" {
 		problemDetail := util.GetProblemDetail("Erroneous/Missing mandatory IE", util.ERROR_REQUEST_PARAMETERS)
 		logger.PolicyAuthorizationLog.Errorln(problemDetail.GetDetail())
 		c.JSON(int(problemDetail.GetStatus()), problemDetail)

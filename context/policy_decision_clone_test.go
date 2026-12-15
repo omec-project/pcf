@@ -103,10 +103,10 @@ func TestCloneSmPolicyDecisionContainersDoesNotSeeLaterWrites(t *testing.T) {
 	charging["chg-2"] = models.NewChargingData("chg-2")
 	charging["chg-1"].SetSponsorId("sponsor-1")
 
-	if _, found := published.ChgDecs["chg-2"]; found {
+	if _, found := published.GetChgDecs()["chg-2"]; found {
 		t.Error("the snapshot sees a write made after it was taken, so it shares the map")
 	}
-	entry, found := published.ChgDecs["chg-1"]
+	entry, found := published.GetChgDecs()["chg-1"]
 	if !found {
 		t.Fatal("the snapshot lost an entry that was there when it was taken")
 	}
@@ -131,7 +131,8 @@ func TestCloneSmPolicyDecisionContainersDoesNotSeeDefaultQosWrites(t *testing.T)
 	// What the DEF_QOS_CH handler does to the stored decision.
 	authDefQos.SetVar5qi(5)
 
-	if got := (*published.SessRules)["sess-1"].AuthDefQos.GetVar5qi(); got != 9 {
+	publishedQos, _ := published.GetSessRules()["sess-1"].GetAuthDefQosOk()
+	if got := publishedQos.GetVar5qi(); got != 9 {
 		t.Errorf("snapshot's default QoS 5QI = %d, want 9: it shares AuthDefQos with the stored rule", got)
 	}
 }

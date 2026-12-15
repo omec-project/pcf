@@ -84,18 +84,18 @@ func updateBDTPolicyContextProcedure(request models.BdtPolicyDataPatch, bdtPolic
 		return nil, problemDetail
 	}
 
-	for _, policy := range bdtPolicy.BdtPolData.TransfPolicies {
-		if policy.TransPolicyId == request.SelTransPolicyId {
-			polData := bdtPolicy.BdtPolData
-			polReq := bdtPolicy.BdtReqData
+	polData, _ := bdtPolicy.GetBdtPolDataOk()
+	for _, policy := range polData.GetTransfPolicies() {
+		if policy.GetTransPolicyId() == request.GetSelTransPolicyId() {
+			polReq, _ := bdtPolicy.GetBdtReqDataOk()
 			polData.SetSelTransPolicyId(request.GetSelTransPolicyId())
 			bdtData := models.BdtData{
-				AspId:       polReq.AspId,
+				AspId:       polReq.GetAspId(),
 				TransPolicy: policy,
 				BdtRefId:    new(polData.GetBdtRefId()),
 			}
-			if polReq.NwAreaInfo != nil {
-				bdtData.NwAreaInfo = polReq.NwAreaInfo
+			if polReq.HasNwAreaInfo() {
+				bdtData.SetNwAreaInfo(polReq.GetNwAreaInfo())
 			}
 			client := util.GetNudrClient(getDefaultUdrUri(pcfSelf))
 			apiCreateIndividualBdtDataRequest := client.IndividualBdtDataDocumentAPI.CreateIndividualBdtData(context.Background(), bdtData.GetBdtRefId())
@@ -112,13 +112,13 @@ func updateBDTPolicyContextProcedure(request models.BdtPolicyDataPatch, bdtPolic
 				}()
 			}
 			logger.BdtpolicyLog.Debugf("bdtPolicyID[%s] has Updated with SelTransPolicyId[%d]",
-				bdtPolicyID, request.SelTransPolicyId)
+				bdtPolicyID, request.GetSelTransPolicyId())
 			return bdtPolicy, nil
 		}
 	}
 	problemDetail := utils.ProblemDetailsContextNotFound(
 		fmt.Sprintf("Cannot find TransPolicyId[%d] in TransfPolicies with bdtPolicyID[%s]",
-			request.SelTransPolicyId, bdtPolicyID))
+			request.GetSelTransPolicyId(), bdtPolicyID))
 	logger.BdtpolicyLog.Warnln(problemDetail.GetDetail())
 	return nil, problemDetail
 }
@@ -196,7 +196,8 @@ func createBDTPolicyContextProcedure(request *models.BdtReqData) (
 	if bdtData != nil {
 		// found
 		// modify policy according to new request
-		bdtData.TransPolicy.SetRecTimeInt(request.GetDesTimeInt())
+		transPolicy, _ := bdtData.GetTransPolicyOk()
+		transPolicy.SetRecTimeInt(request.GetDesTimeInt())
 	} else {
 		// use default bdt policy, TODO: decide bdt transfer data policy
 		bdtData = models.NewBdtData(request.GetAspId(), getDefaultTransferPolicy(1, request.GetDesTimeInt()))
@@ -205,10 +206,11 @@ func createBDTPolicyContextProcedure(request *models.BdtReqData) (
 	if request.HasNwAreaInfo() {
 		bdtData.SetNwAreaInfo(request.GetNwAreaInfo())
 	}
-	bdtPolicyData.SetSelTransPolicyId(bdtData.TransPolicy.GetTransPolicyId())
+	transPolicy, _ := bdtData.GetTransPolicyOk()
+	bdtPolicyData.SetSelTransPolicyId(transPolicy.GetTransPolicyId())
 	// no support feature in subclause 5.8 of TS29554
 	bdtPolicyData.SetBdtRefId(bdtData.GetBdtRefId())
-	bdtPolicyData.TransfPolicies = append(bdtPolicyData.TransfPolicies, bdtData.GetTransPolicy())
+	bdtPolicyData.SetTransfPolicies(append(bdtPolicyData.GetTransfPolicies(), bdtData.GetTransPolicy()))
 	response.SetBdtPolData(bdtPolicyData)
 	bdtPolicyID, err := pcfSelf.AllocBdtPolicyID()
 	if err != nil {
@@ -221,7 +223,7 @@ func createBDTPolicyContextProcedure(request *models.BdtReqData) (
 
 	var updateRsp *http.Response
 	apiCreateIndividualBdtDataRequest := client.IndividualBdtDataDocumentAPI.CreateIndividualBdtData(context.Background(),
-		bdtPolicyData.BdtRefId)
+		bdtPolicyData.GetBdtRefId())
 	apiCreateIndividualBdtDataRequest = apiCreateIndividualBdtDataRequest.BdtData(*bdtData)
 	_, rsp, rspErr := client.IndividualBdtDataDocumentAPI.CreateIndividualBdtDataExecute(apiCreateIndividualBdtDataRequest)
 	if rspErr != nil {
@@ -254,7 +256,7 @@ func getDefaultUdrUri(context *pcfContext.PCFContext) string {
 	if err != nil {
 		return ""
 	}
-	for _, nfProfile := range resp.NfInstances {
+	for _, nfProfile := range resp.GetNfInstances() {
 		udruri := util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NUDR_DR, models.NFSERVICESTATUS_REGISTERED)
 		if udruri != "" {
 			return udruri

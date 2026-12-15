@@ -123,7 +123,7 @@ func createAppSession(t *testing.T, medComp models.MediaComponent, suppFeat stri
 	reqData.SetUeIpv4(testArpUeIpv4)
 	reqData.SetMedComponents(map[string]models.MediaComponent{"1": medComp})
 	appSessCtx := models.NewAppSessionContext()
-	appSessCtx.AscReqData = *models.NewNullableAppSessionContextReqData(reqData)
+	appSessCtx.SetAscReqData(*reqData)
 
 	_, location, problem := postAppSessCtxProcedure(appSessCtx)
 	if problem != nil {
@@ -146,10 +146,10 @@ func ruleArp(t *testing.T, smPolicy *pcfContext.UeSmPolicyData, appID string) mo
 
 func qosArp(t *testing.T, smPolicy *pcfContext.UeSmPolicyData, rule *models.PccRule) models.Arp {
 	t.Helper()
-	if len(rule.GetRefQosData()) != 1 || smPolicy.PolicyDecision.QosDecs == nil {
+	if len(rule.GetRefQosData()) != 1 || !smPolicy.PolicyDecision.HasQosDecs() {
 		t.Fatalf("PCC rule %s has no QoS data", rule.GetPccRuleId())
 	}
-	qosData, ok := (*smPolicy.PolicyDecision.QosDecs)[rule.GetRefQosData()[0]]
+	qosData, ok := smPolicy.PolicyDecision.GetQosDecs()[rule.GetRefQosData()[0]]
 	if !ok || !qosData.HasArp() {
 		t.Fatalf("QoS data %s of PCC rule %s has no ARP", rule.GetRefQosData()[0], rule.GetPccRuleId())
 	}
@@ -417,7 +417,7 @@ func createRoutingSession(t *testing.T, suppFeat string) string {
 	routeReq.SetRouteToLocs([]models.RouteToLocation{*models.NewRouteToLocation("dnai-1")})
 	reqData.SetAfRoutReq(*routeReq)
 	appSessCtx := models.NewAppSessionContext()
-	appSessCtx.AscReqData = *models.NewNullableAppSessionContextReqData(reqData)
+	appSessCtx.SetAscReqData(*reqData)
 
 	_, location, problem := postAppSessCtxProcedure(appSessCtx)
 	if problem != nil {

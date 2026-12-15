@@ -213,8 +213,10 @@ func recomputeChangedSessions() []pendingNotification {
 				continue
 			}
 
+			subsSessAmbr, _ := ctx.GetSubsSessAmbrOk()
+			subsDefQos, _ := ctx.GetSubsDefQosOk()
 			recomputed, problem := buildSmPolicyDecision(
-				ue.Supi, sliceInfo, ctx.GetDnn(), ctx.SubsSessAmbr, ctx.SubsDefQos)
+				ue.Supi, sliceInfo, ctx.GetDnn(), subsSessAmbr, subsDefQos)
 			if problem != nil || recomputed == nil {
 				logger.SMpolicyLog.Warnf("could not recompute policy for session %s: %v",
 					smPolicyID, problem)
@@ -288,10 +290,10 @@ func recomputeChangedSessions() []pendingNotification {
 // from the recomputed one. See recomputeChangedSessions for why it copies rather than enumerates.
 func mergeSliceDerived(stored, recomputed *models.SmPolicyDecision) models.SmPolicyDecision {
 	merged := *stored
-	merged.SessRules = recomputed.SessRules
-	merged.PccRules = recomputed.PccRules
-	merged.QosDecs = recomputed.QosDecs
-	merged.TraffContDecs = recomputed.TraffContDecs
+	merged.SessRules, _ = recomputed.GetSessRulesOk()
+	merged.SetPccRules(recomputed.GetPccRules())
+	merged.QosDecs, _ = recomputed.GetQosDecsOk()
+	merged.TraffContDecs, _ = recomputed.GetTraffContDecsOk()
 	// The PCC rules reference their charging data by an id taken from the rule's position in the
 	// configuration, so an edit to a rule's charging data alone leaves the PCC rules as they were.
 	// Without this, such an edit would never reach an established session.
@@ -427,10 +429,11 @@ func dispatchPaced(pending []pendingNotification) {
 func defaultQosArpPriority(decision *models.SmPolicyDecision) int32 {
 	best := int32(16) // one beyond the lowest real priority
 	for _, qos := range decision.GetQosDecs() {
-		if qos.Arp == nil {
+		arp, ok := qos.GetArpOk()
+		if !ok {
 			continue
 		}
-		if level := qos.Arp.GetPriorityLevel(); level > 0 && level < best {
+		if level := arp.GetPriorityLevel(); level > 0 && level < best {
 			best = level
 		}
 	}

@@ -60,7 +60,7 @@ func OAMGetAmPolicyProcedure(supi string) (response *UEAmPolicys, problemDetails
 			if amPolicy.ServAreaRes != nil {
 				servAreaRes := amPolicy.ServAreaRes
 				ueAmPolicy.RestrictionType = servAreaRes.GetRestrictionType()
-				ueAmPolicy.Areas = servAreaRes.Areas
+				ueAmPolicy.Areas = servAreaRes.GetAreas()
 				ueAmPolicy.MaxNumOfTAs = servAreaRes.GetMaxNumOfTAs()
 			}
 			*response = append(*response, ueAmPolicy)

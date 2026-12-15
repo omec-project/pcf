@@ -54,7 +54,7 @@ func TestSendNfDiscoveryToNrf_DoesNotStoreSubscriptionOnCreateFailure(t *testing
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result == nil || len(result.NfInstances) != 1 || result.NfInstances[0].NfInstanceId != testNfInstanceID {
+	if result == nil || len(result.GetNfInstances()) != 1 || result.GetNfInstances()[0].GetNfInstanceId() != testNfInstanceID {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	if value, ok := pcfContext.PCF_Self().NfStatusSubscriptions.Load(testNfInstanceID); ok {
@@ -86,7 +86,7 @@ func TestSendNfDiscoveryToNrf_IgnoresSubscriptionProblemDetails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result == nil || len(result.NfInstances) != 1 || result.NfInstances[0].NfInstanceId != testNfInstanceID {
+	if result == nil || len(result.GetNfInstances()) != 1 || result.GetNfInstances()[0].GetNfInstanceId() != testNfInstanceID {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 }

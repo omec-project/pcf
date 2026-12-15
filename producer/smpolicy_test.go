@@ -421,16 +421,17 @@ func TestInitSmPolicyDecisionPreservesNullableFields(t *testing.T) {
 	if !ok {
 		t.Fatal("qos1 missing from decision QosDecs")
 	}
-	if v := got.MaxbrUl.Get(); v == nil || *v != "100 Mbps" {
+	if v, _ := got.GetMaxbrUlOk(); v == nil || *v != "100 Mbps" {
 		t.Errorf("MaxbrUl lost in copy: got %v, want \"100 Mbps\"", v)
 	}
-	if v := got.MaxbrDl.Get(); v == nil || *v != "200 Mbps" {
+	if v, _ := got.GetMaxbrDlOk(); v == nil || *v != "200 Mbps" {
 		t.Errorf("MaxbrDl lost in copy: got %v, want \"200 Mbps\"", v)
 	}
-	if got.Arp == nil {
+	arp, hasArp := got.GetArpOk()
+	if !hasArp {
 		t.Fatal("Arp lost in copy")
 	}
-	if v := got.Arp.PriorityLevel.Get(); v == nil || *v != 5 {
+	if v, _ := arp.GetPriorityLevelOk(); v == nil || *v != 5 {
 		t.Errorf("Arp.PriorityLevel lost in copy: got %v, want 5", v)
 	}
 }

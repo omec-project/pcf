@@ -61,13 +61,14 @@ func TestDeepCopyViaJSONPreservesNullableField(t *testing.T) {
 		t.Fatalf("DeepCopyViaJSON failed: %v", err)
 	}
 
-	if v := cp.MaxbrUl.Get(); v == nil || *v != "100 Mbps" {
+	if v, _ := cp.GetMaxbrUlOk(); v == nil || *v != "100 Mbps" {
 		t.Errorf("MaxbrUl (NullableString) lost in copy: got %v, want \"100 Mbps\"", v)
 	}
-	if cp.Arp == nil {
+	arp, ok := cp.GetArpOk()
+	if !ok {
 		t.Fatal("Arp lost in copy")
 	}
-	if v := cp.Arp.PriorityLevel.Get(); v == nil || *v != 5 {
+	if v, _ := arp.GetPriorityLevelOk(); v == nil || *v != 5 {
 		t.Errorf("Arp.PriorityLevel (NullableInt32) lost in copy: got %v, want 5", v)
 	}
 }

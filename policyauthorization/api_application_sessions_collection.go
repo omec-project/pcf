@@ -55,8 +55,8 @@ func HTTPPostAppSessions(c *gin.Context) {
 		return
 	}
 
-	ascReqData := appSessionContext.AscReqData
-	if ascReqData.Get() == nil || ascReqData.Get().SuppFeat == "" || ascReqData.Get().NotifUri == "" {
+	ascReqData, _ := appSessionContext.GetAscReqDataOk()
+	if ascReqData == nil || ascReqData.GetSuppFeat() == "" || ascReqData.GetNotifUri() == "" {
 		// Check Mandatory IEs
 		rsp := util.GetProblemDetail("Erroneous/Missing mandatory IE", util.ERROR_INITIAL_PARAMETERS)
 		logger.PolicyAuthorizationLog.Errorln(rsp.GetDetail())

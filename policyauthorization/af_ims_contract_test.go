@@ -1322,7 +1322,8 @@ func storedMedComps(t *testing.T, id string) map[string]models.MediaComponent {
 	if !ok {
 		t.Fatalf("session %s is not stored", id)
 	}
-	return maps.Clone(v.(*pcfContext.AppSessionData).AppSessionContext.AscReqData.Get().GetMedComponents())
+	reqData, _ := v.(*pcfContext.AppSessionData).AppSessionContext.GetAscReqDataOk()
+	return maps.Clone(reqData.GetMedComponents())
 }
 
 // A re-INVITE the PCF refuses leaves the call as it was: the voice and video rules, their guaranteed rate and
@@ -1390,7 +1391,7 @@ func TestAfRefusedReinviteWritesNoOtherRequestData(t *testing.T) {
 	if !ok {
 		t.Fatalf("session %s is not stored", id)
 	}
-	reqData := v.(*pcfContext.AppSessionData).AppSessionContext.AscReqData.Get()
+	reqData, _ := v.(*pcfContext.AppSessionData).AppSessionContext.GetAscReqDataOk()
 	notifURI := reqData.GetNotifUri()
 
 	refused := editPatch(t, fixture(t, "patch_video_port_change.json"), func(comps map[string]any) {
@@ -1470,7 +1471,8 @@ func TestAfModificationWithAPartialUsageThreshold(t *testing.T) {
 	if !ok {
 		t.Fatalf("session %s is not stored", id)
 	}
-	evSubsc := v.(*pcfContext.AppSessionData).AppSessionContext.AscReqData.Get().GetEvSubsc()
+	reqData, _ := v.(*pcfContext.AppSessionData).AppSessionContext.GetAscReqDataOk()
+	evSubsc := reqData.GetEvSubsc()
 	usgThres := evSubsc.GetUsgThres()
 	if usgThres.GetDuration() != 60 || usgThres.HasTotalVolume() || usgThres.HasUplinkVolume() || usgThres.HasDownlinkVolume() {
 		t.Errorf("the session keeps the usage threshold %+v, want a duration of 60 and nothing else", usgThres)

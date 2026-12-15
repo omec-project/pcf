@@ -209,7 +209,7 @@ func TestPolicyRuleChangeReachesAnEstablishedSession(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("notifications sent = %d, want the established session to be told", len(sent))
 	}
-	if len(sent[0].SmPolicyDecision.GetPccRules()) == 0 {
+	if decision, _ := sent[0].GetSmPolicyDecisionOk(); len(decision.GetPccRules()) == 0 {
 		t.Error("the notification carried no PCC rules, so the SMF was told nothing useful")
 	}
 	if smPolicy.PolicyDecision == nil || len(smPolicy.PolicyDecision.GetPccRules()) == 0 {
@@ -247,7 +247,8 @@ func TestARatingGroupEditReachesAnEstablishedSession(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("notifications sent = %d, want the established session told of the new rating group", len(sent))
 	}
-	if got := sent[0].SmPolicyDecision.GetChgDecs()["1"].GetRatingGroup(); got != 11 {
+	decision, _ := sent[0].GetSmPolicyDecisionOk()
+	if got := decision.GetChgDecs()["1"].GetRatingGroup(); got != 11 {
 		t.Errorf("notified rating group = %d, want 11", got)
 	}
 	if got := smPolicy.PolicyDecision.GetChgDecs()["1"].GetRatingGroup(); got != 11 {
@@ -332,9 +333,9 @@ func TestSessionAmbrIsNotChangedByAPolicyEdit(t *testing.T) {
 
 	for _, rule := range smPolicy.PolicyDecision.GetSessRules() {
 		ambr := rule.GetAuthSessAmbr()
-		if ambr.Uplink != testSessionAmbr || ambr.Downlink != testSessionAmbr {
+		if ambr.GetUplink() != testSessionAmbr || ambr.GetDownlink() != testSessionAmbr {
 			t.Errorf("session AMBR = %s/%s, want the subscribed value: a policy edit cannot change it",
-				ambr.Uplink, ambr.Downlink)
+				ambr.GetUplink(), ambr.GetDownlink())
 		}
 	}
 }
@@ -359,7 +360,7 @@ func TestPerSessionDecisionStateSurvivesAPolicyEdit(t *testing.T) {
 	}
 
 	smPolicy := establishedSession(t, nil, models.NewSmPolicyDecision())
-	wantTriggers := len(smPolicy.PolicyDecision.PolicyCtrlReqTriggers)
+	wantTriggers := len(smPolicy.PolicyDecision.GetPolicyCtrlReqTriggers())
 
 	if sent := runFanOut(t, nil); len(sent) != 1 {
 		t.Fatalf("notifications sent = %d, want the slice policy change to be seen", len(sent))
@@ -369,9 +370,9 @@ func TestPerSessionDecisionStateSurvivesAPolicyEdit(t *testing.T) {
 	if got.GetSuppFeat() != "0f" {
 		t.Errorf("SuppFeat = %q, want it preserved: it was negotiated with the SMF, not derived from configuration", got.GetSuppFeat())
 	}
-	if len(got.PolicyCtrlReqTriggers) != wantTriggers {
+	if len(got.GetPolicyCtrlReqTriggers()) != wantTriggers {
 		t.Errorf("PolicyCtrlReqTriggers = %d, want %d preserved: dropping them stops the SMF reporting the events this element relies on",
-			len(got.PolicyCtrlReqTriggers), wantTriggers)
+			len(got.GetPolicyCtrlReqTriggers()), wantTriggers)
 	}
 	if !got.GetOnline() {
 		t.Error("Online was lost, so the session's charging flags were reset by an unrelated policy edit")
@@ -430,7 +431,7 @@ func TestSessionWithNoNotificationUriIsNotSilentlyUpdated(t *testing.T) {
 	}
 
 	smPolicy := establishedSession(t, nil, models.NewSmPolicyDecision())
-	smPolicy.PolicyContext.NotificationUri = ""
+	smPolicy.PolicyContext.SetNotificationUri("")
 
 	pending := recomputeChangedSessions()
 
@@ -1132,8 +1133,8 @@ func TestAfDecisionWritesDoNotRaceTheFanOut(t *testing.T) {
 			}
 			// What the application-function handlers do, under the lock they now take.
 			smPolicy.PolicyMu.Lock()
-			(*smPolicy.PolicyDecision.QosDecs)["af-added"] = models.NewQosData("af-added")
-			delete(*smPolicy.PolicyDecision.QosDecs, "af-added")
+			smPolicy.PolicyDecision.GetQosDecs()["af-added"] = models.NewQosData("af-added")
+			delete(smPolicy.PolicyDecision.GetQosDecs(), "af-added")
 			smPolicy.PolicyMu.Unlock()
 		}
 	}()
