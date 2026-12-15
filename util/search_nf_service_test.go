@@ -99,7 +99,7 @@ func TestSearchNFServiceUri_NfServiceListSelectionIsDeterministic(t *testing.T) 
 	nfProfile := models.NFProfileDiscovery{NfServiceList: &nfServiceList}
 	wantURI := "https://10.0.0.1:9443" // lexicographically smallest ServiceInstanceId ("service-a") wins
 
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		nfURI := SearchNFServiceUri(nfProfile, models.SERVICENAME_NUDR_DR, models.NFSERVICESTATUS_REGISTERED)
 		if nfURI != wantURI {
 			t.Fatalf("expected deterministic URI %q, got %q on iteration %d", wantURI, nfURI, i)

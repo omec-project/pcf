@@ -253,13 +253,13 @@ func TestGbrLedgerSurvivesConcurrentRecordAndRelease(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			recordFixtureDebit(policy)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			asHandler(policy, func() { policy.IncreaseRemainGBR(testQosID) })
 		}
 	}()
@@ -331,7 +331,7 @@ func TestReplaceGbrDebitKeepsTheSessionsBudgetPointers(t *testing.T) {
 // invariant, not the race detector.
 func TestReplaceGbrDebitIsOneTransactionAgainstAConcurrentRelease(t *testing.T) {
 	const iterations = 300
-	for i := 0; i < iterations; i++ {
+	for i := range iterations {
 		remainUl, remainDl := 100000.0, 100000.0
 		policy := newPolicyHoldingGbrRule(66, "1 Mbps", "2 Mbps", &remainUl, &remainDl)
 		recordFixtureDebit(policy)
@@ -386,7 +386,7 @@ func TestReplaceGbrDebitIsOneTransactionAgainstAConcurrentRelease(t *testing.T) 
 // what the ledger still holds equals the aggregate -- after racing the two, under -race.
 func TestDebitForAuthorizedQosIsOneTransactionAgainstAConcurrentRelease(t *testing.T) {
 	const iterations = 300
-	for i := 0; i < iterations; i++ {
+	for i := range iterations {
 		remainUl, remainDl := 100000.0, 100000.0
 		policy := newPolicyHoldingGbrRule(66, "", "", &remainUl, &remainDl)
 
@@ -456,7 +456,7 @@ func TestDebitForAuthorizedQosRestoresTheBudgetExactlyWhenTheDownlinkIsRefused(t
 // under -race, which reports an unlocked write against the locked reads.
 func TestSeedRemainGbrIsLockedAgainstAConcurrentDebit(t *testing.T) {
 	const iterations = 100
-	for i := 0; i < iterations; i++ {
+	for i := range iterations {
 		policy := newPolicyHoldingGbrRule(66, "", "", nil, nil)
 		qosData := models.QosData{QosId: testQosID}
 		qosData.SetGbrUl("1 Mbps")

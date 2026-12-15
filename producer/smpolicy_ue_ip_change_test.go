@@ -131,7 +131,7 @@ func TestUeIpChangeDoesNotRaceSessionBinding(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for i := range iterations {
 			addr := testUpfIpv4
 			if i%2 == 0 {
 				addr = testCreateIpv4
@@ -145,7 +145,7 @@ func TestUeIpChangeDoesNotRaceSessionBinding(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			ue.SMPolicyFindByIdentifiersIpv4(testUpfIpv4, &testSnssai, testDnn, "")
 			ue.SMPolicyFindByIpv4(testCreateIpv4)
 		}
@@ -188,7 +188,7 @@ func TestSmPolicyGetDoesNotRaceUeIpChange(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for i := range iterations {
 			addr := testUpfIpv4
 			if i%2 == 0 {
 				addr = testCreateIpv4
@@ -201,7 +201,7 @@ func TestSmPolicyGetDoesNotRaceUeIpChange(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			if _, problem := getSmPolicyContextProcedure(smPolicyID); problem != nil {
 				t.Errorf("get refused: %+v", problem)
 				return
@@ -264,7 +264,7 @@ func TestSmPolicyGetDoesNotRaceAccessTypeChange(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for i := range iterations {
 			ratType := models.RATTYPE_NR
 			if i%2 == 0 {
 				ratType = models.RATTYPE_EUTRA
@@ -284,7 +284,7 @@ func TestSmPolicyGetDoesNotRaceAccessTypeChange(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for range iterations {
 			if _, problem := getSmPolicyContextProcedure(smPolicyID); problem != nil {
 				t.Errorf("get refused: %+v", problem)
 				return

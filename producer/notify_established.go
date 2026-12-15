@@ -5,6 +5,7 @@ package producer
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"sort"
 	"sync/atomic"
@@ -173,9 +174,7 @@ func recomputeChangedSessions() []pendingNotification {
 		// stall session setup for every subscriber on this UE.
 		ue.SmPolicyDataMu.RLock()
 		sessions := make(map[string]*pcfContext.UeSmPolicyData, len(ue.SmPolicyData))
-		for id, smPolicy := range ue.SmPolicyData {
-			sessions[id] = smPolicy
-		}
+		maps.Copy(sessions, ue.SmPolicyData)
 		ue.SmPolicyDataMu.RUnlock()
 
 		for smPolicyID, smPolicy := range sessions {
