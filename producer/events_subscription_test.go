@@ -48,13 +48,13 @@ func appSessionOn(t *testing.T, smPolicy *pcfContext.UeSmPolicyData, id string) 
 
 	smPolicy.PcfUe = &pcfContext.UeContext{Supi: testEstablishedSupi}
 	qosDecs := map[string]*models.QosData{testQosID: models.NewQosData(testQosID)}
-	smPolicy.PolicyDecision.QosDecs = &qosDecs
+	smPolicy.PolicyDecision.SetQosDecs(qosDecs)
 	rule := models.NewPccRule(testRuleID)
 	rule.SetRefQosData([]string{testQosID})
-	smPolicy.PolicyDecision.PccRules = map[string]*models.PccRule{testRuleID: rule}
+	smPolicy.PolicyDecision.SetPccRules(map[string]*models.PccRule{testRuleID: rule})
 
 	ctx := models.NewAppSessionContext()
-	ctx.AscReqData = *models.NewNullableAppSessionContextReqData(models.NewAppSessionContextReqData(testAfNotifyURI, ""))
+	ctx.SetAscReqData(*models.NewAppSessionContextReqData(testAfNotifyURI, ""))
 	appSession := &pcfContext.AppSessionData{
 		AppSessionId:      id,
 		AppSessionContext: ctx,
@@ -93,14 +93,14 @@ func TestDeleteEventsSubscKeepsTheBaselineTriggers(t *testing.T) {
 	appSession := appSessionOn(t, smPolicy, id)
 	appSession.Events = map[models.AfEventPcf]models.AfNotifMethod{models.AFEVENTPCF_USAGE_REPORT: ""}
 	// Triggers an AF subscription asked for on top of the baseline.
-	smPolicy.PolicyDecision.PolicyCtrlReqTriggers = append(smPolicy.PolicyDecision.PolicyCtrlReqTriggers,
-		models.POLICYCONTROLREQUESTTRIGGER_US_RE, models.POLICYCONTROLREQUESTTRIGGER_SUCC_RES_ALLO)
+	smPolicy.PolicyDecision.SetPolicyCtrlReqTriggers(append(smPolicy.PolicyDecision.GetPolicyCtrlReqTriggers(),
+		models.POLICYCONTROLREQUESTTRIGGER_US_RE, models.POLICYCONTROLREQUESTTRIGGER_SUCC_RES_ALLO))
 
 	if problem := DeleteEventsSubscContextProcedure(id); problem != nil {
 		t.Fatalf("unexpected problem details: %+v", problem)
 	}
 
-	got := smPolicy.PolicyDecision.PolicyCtrlReqTriggers
+	got := smPolicy.PolicyDecision.GetPolicyCtrlReqTriggers()
 	for _, trigger := range pcfContext.BaselinePolicyCtrlReqTriggers {
 		if !slices.Contains(got, trigger) {
 			t.Errorf("baseline trigger %s was removed: triggers are now %v", trigger, got)
@@ -147,7 +147,7 @@ func TestEventsSubscQosNotifSendsTheNewQncToTheSmf(t *testing.T) {
 	smPolicy := establishedSession(t, nil, models.NewSmPolicyDecision())
 	received := smfCounter(t, smPolicy)
 	appSessionOn(t, smPolicy, id)
-	if !slices.Contains(smPolicy.PolicyDecision.PolicyCtrlReqTriggers, models.POLICYCONTROLREQUESTTRIGGER_QOS_NOTIF) {
+	if !slices.Contains(smPolicy.PolicyDecision.GetPolicyCtrlReqTriggers(), models.POLICYCONTROLREQUESTTRIGGER_QOS_NOTIF) {
 		t.Fatal("fixture: QOS_NOTIF should already be a trigger")
 	}
 
@@ -155,7 +155,7 @@ func TestEventsSubscQosNotifSendsTheNewQncToTheSmf(t *testing.T) {
 		t.Fatalf("unexpected problem details: %+v", problem)
 	}
 
-	if !(*smPolicy.PolicyDecision.QosDecs)[testQosID].GetQnc() {
+	if !smPolicy.PolicyDecision.GetQosDecs()[testQosID].GetQnc() {
 		t.Error("Qnc was not enabled on the related QoS data")
 	}
 	if got := received.Load(); got != 1 {
@@ -193,13 +193,13 @@ func TestModAppSessionQosNotifSendsTheNewQncToTheSmf(t *testing.T) {
 	appSessionOn(t, smPolicy, id)
 
 	update := models.NewAppSessionContextUpdateData()
-	update.EvSubsc = *models.NewNullableEventsSubscReqDataRm(
-		models.NewEventsSubscReqDataRm([]models.AfEventSubscription{*models.NewAfEventSubscription(models.AFEVENTPCF_QOS_NOTIF)}))
+	update.SetEvSubsc(
+		*models.NewEventsSubscReqDataRm([]models.AfEventSubscription{*models.NewAfEventSubscription(models.AFEVENTPCF_QOS_NOTIF)}))
 	if problem, _ := ModAppSessionContextProcedure(id, *update); problem != nil {
 		t.Fatalf("unexpected problem details: %+v", problem)
 	}
 
-	if !(*smPolicy.PolicyDecision.QosDecs)[testQosID].GetQnc() {
+	if !smPolicy.PolicyDecision.GetQosDecs()[testQosID].GetQnc() {
 		t.Error("Qnc was not enabled on the related QoS data")
 	}
 	if got := received.Load(); got != 1 {

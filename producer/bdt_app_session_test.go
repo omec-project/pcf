@@ -69,6 +69,12 @@ func fakeBdtUdr(t *testing.T, arrived chan<- struct{}, release <-chan struct{}) 
 
 // newBdtAppSession stores a background data transfer application session for bdtOriginal, which has no SM
 // policy, as the create operation stores it.
+// bdtRefIDOf returns the background data transfer reference ID of an application session's request data.
+func bdtRefIDOf(appSessCtx *models.AppSessionContext) string {
+	reqData, _ := appSessCtx.GetAscReqDataOk()
+	return reqData.GetBdtRefId()
+}
+
 func newBdtAppSession(t *testing.T) *pcfContext.AppSessionData {
 	t.Helper()
 	reqData := models.NewAppSessionContextReqDataWithDefaults()
@@ -101,7 +107,7 @@ func TestModBdtAppSessionRefusedKeepsTheSession(t *testing.T) {
 	if problem, _ := ModAppSessionContextProcedure(bdtSessID, bdtUpdate(bdtRefused)); problem == nil {
 		t.Fatal("a reference the UDR does not know was accepted")
 	}
-	if got := session.AppSessionContext.AscReqData.Get().GetBdtRefId(); got != bdtOriginal {
+	if got := bdtRefIDOf(session.AppSessionContext); got != bdtOriginal {
 		t.Errorf("bdtRefId %q after the refused modification, want %q", got, bdtOriginal)
 	}
 }
@@ -128,14 +134,15 @@ func TestModBdtAppSessionRefusedDoesNotUndoAConcurrentOne(t *testing.T) {
 	if problem != nil {
 		t.Fatalf("the modification the UDR accepts was refused: %+v", problem)
 	}
-	if got := response.AscReqData.Get().GetBdtRefId(); got != bdtAccepted {
+	if got := bdtRefIDOf(response); got != bdtAccepted {
 		t.Errorf("answered with bdtRefId %q, want %q", got, bdtAccepted)
 	}
 	_, stored := GetAppSessionContextProcedure(bdtSessID)
-	if got := stored.AscReqData.Get().GetBdtRefId(); got != bdtAccepted {
+	if got := bdtRefIDOf(stored); got != bdtAccepted {
 		t.Errorf("the session has bdtRefId %q after the refused modification, want the accepted %q", got, bdtAccepted)
 	}
-	if got := stored.AscRespData.GetServAuthInfo(); got != models.SERVAUTHINFO_TP_NOT_KNOWN {
+	respData, _ := stored.GetAscRespDataOk()
+	if got := respData.GetServAuthInfo(); got != models.SERVAUTHINFO_TP_NOT_KNOWN {
 		t.Errorf("servAuthInfo %q, want the accepted modification's %q", got, models.SERVAUTHINFO_TP_NOT_KNOWN)
 	}
 	if session.AppSessionContext == stored {

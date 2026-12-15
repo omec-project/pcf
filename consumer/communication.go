@@ -46,8 +46,8 @@ func AmfStatusChangeSubscribe(amfUri string, guamiList []models.Guami) (
 		subscriptionID := locationHeader[strings.LastIndex(locationHeader, "/")+1:]
 		amfStatusSubsData := pcf_context.AMFStatusSubscriptionData{
 			AmfUri:       amfUri,
-			AmfStatusUri: res.AmfStatusUri,
-			GuamiList:    res.GuamiList,
+			AmfStatusUri: res.GetAmfStatusUri(),
+			GuamiList:    res.GetGuamiList(),
 		}
 		pcfSelf.NewAmfStatusSubscription(subscriptionID, amfStatusSubsData)
 	} else if httpResp != nil {

@@ -39,9 +39,9 @@ func storedAppSession(t *testing.T) (string, *pcfContext.AppSessionData) {
 
 	const appSessID = "app-param-key-1"
 	reqData := models.NewAppSessionContextReqData("http://af/notify", "")
-	reqData.EvSubsc = models.NewEventsSubscReqData(nil)
+	reqData.SetEvSubsc(*models.NewEventsSubscReqData(nil))
 	ctx := models.NewAppSessionContext()
-	ctx.AscReqData = *models.NewNullableAppSessionContextReqData(reqData)
+	ctx.SetAscReqData(*reqData)
 	appSession := &pcfContext.AppSessionData{
 		AppSessionId:      appSessID,
 		AppSessionContext: ctx,

@@ -205,9 +205,12 @@ func (ue *UeContext) NewUeAMPolicyData(assolId string, req models.PolicyAssociat
 	ue.Gpsi = req.GetGpsi()
 	ue.Pei = req.GetPei()
 	ue.GroupIds = req.GetGroupIds()
+	servAreaRes, _ := req.GetServAreaResOk()
+	guami, _ := req.GetGuamiOk()
+	userLoc, _ := req.GetUserLocOk()
 	ue.AMPolicyData[assolId] = &UeAMPolicyData{
 		PolAssoId:         assolId,
-		ServAreaRes:       req.ServAreaRes,
+		ServAreaRes:       servAreaRes,
 		AltNotifIpv4Addrs: req.GetAltNotifIpv4Addrs(),
 		AltNotifIpv6Addrs: req.GetAltNotifIpv6Addrs(),
 		AccessType:        req.GetAccessType(),
@@ -215,8 +218,8 @@ func (ue *UeContext) NewUeAMPolicyData(assolId string, req models.PolicyAssociat
 		ServingPlmn:       req.GetServingPlmn(),
 		TimeZone:          req.GetTimeZone(),
 		Rfsp:              req.GetRfsp(),
-		Guami:             req.Guami,
-		UserLoc:           req.UserLoc,
+		Guami:             guami,
+		UserLoc:           userLoc,
 		ServiveName:       string(req.GetServiveName()),
 		PcfUe:             ue,
 	}
@@ -296,29 +299,30 @@ func (ue *UeContext) NewUeSmPolicyData(
 // TestCloneSmPolicyDecisionContainersCoversEveryContainer fails if the model gains a container this
 // does not clone, or an entry it does not copy, which would silently reintroduce the sharing.
 func CloneSmPolicyDecisionContainers(d models.SmPolicyDecision) models.SmPolicyDecision {
-	d.SessRules = clonePointedEntries(d.SessRules)
-	if d.SessRules != nil {
-		// These are the clone's own entries, so replacing their field touches nothing stored.
-		for _, rule := range *d.SessRules {
-			if rule != nil && rule.AuthDefQos != nil {
-				authDefQos := *rule.AuthDefQos
-				rule.AuthDefQos = &authDefQos
-			}
+	sessRules, _ := d.GetSessRulesOk()
+	d.SessRules = clonePointedEntries(sessRules)
+	// These are the clone's own entries, so replacing their field touches nothing stored.
+	for _, rule := range d.GetSessRules() {
+		if authDefQos, ok := rule.GetAuthDefQosOk(); ok {
+			rule.SetAuthDefQos(*authDefQos)
 		}
 	}
-	d.PccRules = cloneEntries(d.PccRules)
-	d.QosDecs = clonePointedEntries(d.QosDecs)
-	d.TraffContDecs = clonePointedEntries(d.TraffContDecs)
-	d.ChgDecs = cloneEntries(d.ChgDecs)
-	d.UmDecs = cloneEntries(d.UmDecs)
-	d.QosChars = clonePointedMap(d.QosChars)
-	d.QosMonDecs = cloneEntries(d.QosMonDecs)
-	d.Conds = cloneEntries(d.Conds)
-	d.PraInfos = cloneEntries(d.PraInfos)
-	d.PolicyCtrlReqTriggers = slices.Clone(d.PolicyCtrlReqTriggers)
-	d.LastReqRuleData = slices.Clone(d.LastReqRuleData)
-	d.TsnPortManContNwtts = slices.Clone(d.TsnPortManContNwtts)
-	d.VplmnOffloadInfos = slices.Clone(d.VplmnOffloadInfos)
+	d.SetPccRules(cloneEntries(d.GetPccRules()))
+	qosDecs, _ := d.GetQosDecsOk()
+	d.QosDecs = clonePointedEntries(qosDecs)
+	traffContDecs, _ := d.GetTraffContDecsOk()
+	d.TraffContDecs = clonePointedEntries(traffContDecs)
+	d.SetChgDecs(cloneEntries(d.GetChgDecs()))
+	d.SetUmDecs(cloneEntries(d.GetUmDecs()))
+	qosChars, _ := d.GetQosCharsOk()
+	d.QosChars = clonePointedMap(qosChars)
+	d.SetQosMonDecs(cloneEntries(d.GetQosMonDecs()))
+	d.SetConds(cloneEntries(d.GetConds()))
+	d.SetPraInfos(cloneEntries(d.GetPraInfos()))
+	d.SetPolicyCtrlReqTriggers(slices.Clone(d.GetPolicyCtrlReqTriggers()))
+	d.SetLastReqRuleData(slices.Clone(d.GetLastReqRuleData()))
+	d.SetTsnPortManContNwtts(slices.Clone(d.GetTsnPortManContNwtts()))
+	d.SetVplmnOffloadInfos(slices.Clone(d.GetVplmnOffloadInfos()))
 
 	return d
 }
@@ -374,7 +378,7 @@ func (policy *UeSmPolicyData) PccRule(pccRuleID string) (models.PccRule, bool) {
 	if policy.PolicyDecision == nil {
 		return models.PccRule{}, false
 	}
-	rule, ok := policy.PolicyDecision.PccRules[pccRuleID]
+	rule, ok := policy.PolicyDecision.GetPccRules()[pccRuleID]
 	if !ok || rule == nil {
 		return models.PccRule{}, false
 	}
@@ -488,13 +492,13 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 		return fmt.Errorf("can not find the pccRuleId[%s] in Session[%d]", pccRuleId, policy.PolicyContext.GetPduSessionId())
 	}
 	// Out of the decision first, so that what it refers to is counted only among the rules that stay.
-	delete(decision.PccRules, pccRuleId)
+	delete(decision.GetPccRules(), pccRuleId)
 	deleted := deletedSmPolicyDec != nil
 	if deleted {
-		if deletedSmPolicyDec.PccRules == nil {
-			deletedSmPolicyDec.PccRules = make(map[string]*models.PccRule)
+		if !deletedSmPolicyDec.HasPccRules() {
+			deletedSmPolicyDec.SetPccRules(make(map[string]*models.PccRule))
 		}
-		deletedSmPolicyDec.PccRules[pccRuleId] = nil
+		deletedSmPolicyDec.GetPccRules()[pccRuleId] = nil
 	}
 	for _, info := range rule.GetFlowInfos() {
 		delete(policy.PackFiltMapToPccRuleId, info.GetPackFiltId())
@@ -519,35 +523,35 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 			deletedSmPolicyDec.GetQosDecs()[id] = nil
 		}
 	}
-	if id := rule.GetRefCondData(); id != "" && decision.Conds != nil &&
+	if id := rule.GetRefCondData(); id != "" && decision.HasConds() &&
 		!referencedByARule(decision, id, func(r *models.PccRule) []string { return []string{r.GetRefCondData()} }) {
-		delete(decision.Conds, id)
-		if len(decision.Conds) == 0 {
-			decision.Conds = nil
+		delete(decision.GetConds(), id)
+		if len(decision.GetConds()) == 0 {
+			decision.SetConds(nil)
 		}
 		if deleted {
-			if deletedSmPolicyDec.Conds == nil {
-				deletedSmPolicyDec.Conds = make(map[string]*models.ConditionData)
+			if !deletedSmPolicyDec.HasConds() {
+				deletedSmPolicyDec.SetConds(make(map[string]*models.ConditionData))
 			}
-			deletedSmPolicyDec.Conds[id] = nil
+			deletedSmPolicyDec.GetConds()[id] = nil
 		}
 	}
 	for _, id := range rule.GetRefChgData() {
-		if decision.ChgDecs == nil {
+		if !decision.HasChgDecs() {
 			break
 		}
 		if referencedByARule(decision, id, (*models.PccRule).GetRefChgData) {
 			continue
 		}
-		delete(decision.ChgDecs, id)
-		if len(decision.ChgDecs) == 0 {
-			decision.ChgDecs = nil
+		delete(decision.GetChgDecs(), id)
+		if len(decision.GetChgDecs()) == 0 {
+			decision.SetChgDecs(nil)
 		}
 		if deleted {
-			if deletedSmPolicyDec.ChgDecs == nil {
-				deletedSmPolicyDec.ChgDecs = make(map[string]*models.ChargingData)
+			if !deletedSmPolicyDec.HasChgDecs() {
+				deletedSmPolicyDec.SetChgDecs(make(map[string]*models.ChargingData))
 			}
-			deletedSmPolicyDec.ChgDecs[id] = nil
+			deletedSmPolicyDec.GetChgDecs()[id] = nil
 		}
 	}
 	for _, id := range rule.GetRefTcData() {
@@ -569,21 +573,21 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 		}
 	}
 	for _, id := range rule.GetRefUmData() {
-		if decision.UmDecs == nil {
+		if !decision.HasUmDecs() {
 			break
 		}
 		if referencedByARule(decision, id, (*models.PccRule).GetRefUmData) {
 			continue
 		}
-		delete(decision.UmDecs, id)
-		if len(decision.UmDecs) == 0 {
-			decision.UmDecs = nil
+		delete(decision.GetUmDecs(), id)
+		if len(decision.GetUmDecs()) == 0 {
+			decision.SetUmDecs(nil)
 		}
 		if deleted {
-			if deletedSmPolicyDec.UmDecs == nil {
-				deletedSmPolicyDec.UmDecs = make(map[string]*models.UsageMonitoringData)
+			if !deletedSmPolicyDec.HasUmDecs() {
+				deletedSmPolicyDec.SetUmDecs(make(map[string]*models.UsageMonitoringData))
 			}
-			deletedSmPolicyDec.UmDecs[id] = nil
+			deletedSmPolicyDec.GetUmDecs()[id] = nil
 		}
 	}
 	return nil
@@ -676,7 +680,7 @@ var BaselinePolicyCtrlReqTriggers = []models.PolicyControlRequestTrigger{
 // a sync.RWMutex is not reentrant. See the PolicyMu field's comment.
 func (policy *UeSmPolicyData) ArrangeExistEventSubscription() (changed bool) {
 	triggers := []models.PolicyControlRequestTrigger{}
-	for _, trigger := range policy.PolicyDecision.PolicyCtrlReqTriggers {
+	for _, trigger := range policy.PolicyDecision.GetPolicyCtrlReqTriggers() {
 		var afEvent models.AfEventPcf
 		switch trigger {
 		case models.POLICYCONTROLREQUESTTRIGGER_PLMN_CH: // PLMN Change
@@ -699,7 +703,7 @@ func (policy *UeSmPolicyData) ArrangeExistEventSubscription() (changed bool) {
 			triggers = append(triggers, trigger)
 		}
 	}
-	policy.PolicyDecision.PolicyCtrlReqTriggers = triggers
+	policy.PolicyDecision.SetPolicyCtrlReqTriggers(triggers)
 	return
 }
 
@@ -1202,7 +1206,7 @@ func (ue *UeContext) SMPolicyFindByIdentifiersIpv4(
 		// caller's is an *Snssai, and reflect.DeepEqual is false for values of distinct types
 		// whatever they hold — so this guard used to discard every session, and an application
 		// function that named a slice could never bind to one.
-		if sNssai != nil && !reflect.DeepEqual(*sNssai, policyContext.SliceInfo) {
+		if sNssai != nil && !reflect.DeepEqual(*sNssai, policyContext.GetSliceInfo()) {
 			continue
 		}
 
@@ -1224,14 +1228,14 @@ func (ue *UeContext) SMPolicyFindByIdentifiersIpv6(v6 string, sNssai *models.Sns
 	for _, smPolicy := range ue.SmPolicyData {
 		policyContext := smPolicy.PolicyContext
 		if policyContext.GetIpv6AddressPrefix() == v6 {
-			if dnn != "" && policyContext.Dnn != dnn {
+			if dnn != "" && policyContext.GetDnn() != dnn {
 				continue
 			}
 			// Dereferenced before the comparison. SmPolicyContextData.SliceInfo is an Snssai and the
 			// caller's is an *Snssai, and reflect.DeepEqual is false for values of distinct types
 			// whatever they hold — so this guard used to discard every session, and an application
 			// function that named a slice could never bind to one.
-			if sNssai != nil && !reflect.DeepEqual(*sNssai, policyContext.SliceInfo) {
+			if sNssai != nil && !reflect.DeepEqual(*sNssai, policyContext.GetSliceInfo()) {
 				continue
 			}
 			return smPolicy

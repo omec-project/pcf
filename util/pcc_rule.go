@@ -251,39 +251,37 @@ func SetPccRuleRelatedData(decicion *models.SmPolicyDecision, pccRule *models.Pc
 	umData *models.UsageMonitoringData,
 ) {
 	if tcData != nil {
-		if decicion.TraffContDecs == nil {
-			traffContDecs := make(map[string]*models.TrafficControlData)
-			decicion.TraffContDecs = &traffContDecs
+		if !decicion.HasTraffContDecs() {
+			decicion.SetTraffContDecs(make(map[string]*models.TrafficControlData))
 		}
-		(*decicion.TraffContDecs)[tcData.TcId] = tcData
-		pccRule.RefTcData = []string{tcData.TcId}
+		decicion.GetTraffContDecs()[tcData.GetTcId()] = tcData
+		pccRule.SetRefTcData([]string{tcData.GetTcId()})
 	}
 	if qosData != nil {
-		if decicion.QosDecs == nil {
-			qosDecs := make(map[string]*models.QosData)
-			decicion.QosDecs = &qosDecs
+		if !decicion.HasQosDecs() {
+			decicion.SetQosDecs(make(map[string]*models.QosData))
 		}
-		(*decicion.QosDecs)[qosData.QosId] = qosData
-		pccRule.RefQosData = []string{qosData.QosId}
+		decicion.GetQosDecs()[qosData.GetQosId()] = qosData
+		pccRule.SetRefQosData([]string{qosData.GetQosId()})
 	}
 	if chgData != nil {
-		if decicion.ChgDecs == nil {
-			decicion.ChgDecs = make(map[string]*models.ChargingData)
+		if !decicion.HasChgDecs() {
+			decicion.SetChgDecs(make(map[string]*models.ChargingData))
 		}
-		decicion.ChgDecs[chgData.ChgId] = chgData
-		pccRule.RefChgData = []string{chgData.ChgId}
+		decicion.GetChgDecs()[chgData.GetChgId()] = chgData
+		pccRule.SetRefChgData([]string{chgData.GetChgId()})
 	}
 	if umData != nil {
-		if decicion.UmDecs == nil {
-			decicion.UmDecs = make(map[string]*models.UsageMonitoringData)
+		if !decicion.HasUmDecs() {
+			decicion.SetUmDecs(make(map[string]*models.UsageMonitoringData))
 		}
-		decicion.UmDecs[umData.UmId] = umData
-		pccRule.RefUmData = []string{umData.UmId}
+		decicion.GetUmDecs()[umData.GetUmId()] = umData
+		pccRule.SetRefUmData([]string{umData.GetUmId()})
 	}
 	if pccRule != nil {
-		if decicion.PccRules == nil {
-			decicion.PccRules = make(map[string]*models.PccRule)
+		if !decicion.HasPccRules() {
+			decicion.SetPccRules(make(map[string]*models.PccRule))
 		}
-		decicion.PccRules[pccRule.PccRuleId] = pccRule
+		decicion.GetPccRules()[pccRule.GetPccRuleId()] = pccRule
 	}
 }

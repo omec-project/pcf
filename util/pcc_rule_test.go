@@ -133,7 +133,8 @@ func TestCreateQosDataUsesTheGivenArpOrTheDefault(t *testing.T) {
 	if got := qosData.GetArp(); !sameArp(&got, arp) {
 		t.Errorf("ARP: got %+v, want %+v", qosData.GetArp(), *arp)
 	}
-	qosData.Arp.SetPriorityLevel(1)
+	storedArp, _ := qosData.GetArpOk()
+	storedArp.SetPriorityLevel(1)
 	if got := arp.GetPriorityLevel(); got != 6 {
 		t.Errorf("QoS data shares the ARP it was given: priority level %d, want 6", got)
 	}

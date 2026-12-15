@@ -60,10 +60,10 @@ func ueIpChangeRequest(newIpv4, relIpv4 string) models.SmPolicyUpdateContextData
 		},
 	}
 	if newIpv4 != "" {
-		req.Ipv4Address = new(newIpv4)
+		req.SetIpv4Address(newIpv4)
 	}
 	if relIpv4 != "" {
-		req.RelIpv4Address = new(relIpv4)
+		req.SetRelIpv4Address(relIpv4)
 	}
 	return req
 }
@@ -217,7 +217,7 @@ func TestSmPolicyGetDoesNotRaceUeIpChange(t *testing.T) {
 func TestSessionBindingByIpv6MatchesOnTheSliceTheSessionWasCreatedWith(t *testing.T) {
 	ue, _ := newSessionBoundTo(t, "imsi-001010123456706")
 	for _, p := range ue.SmPolicyData {
-		p.PolicyContext.Ipv6AddressPrefix = new(testIpv6Prefix)
+		p.PolicyContext.SetIpv6AddressPrefix(testIpv6Prefix)
 	}
 
 	if got := ue.SMPolicyFindByIdentifiersIpv6(testIpv6Prefix, &testSnssai, testDnn); got == nil {
@@ -235,7 +235,7 @@ func TestUeIpChangeRebindsAndReleasesTheIpv6Prefix(t *testing.T) {
 	ue, smPolicyID := newSessionBoundTo(t, "imsi-001010123456707")
 
 	req := ueIpChangeRequest("", "")
-	req.Ipv6AddressPrefix = new(testIpv6Prefix)
+	req.SetIpv6AddressPrefix(testIpv6Prefix)
 	if _, problem := updateSmPolicyContextProcedure(req, smPolicyID); problem != nil {
 		t.Fatalf("update refused: %+v", problem)
 	}
@@ -244,7 +244,7 @@ func TestUeIpChangeRebindsAndReleasesTheIpv6Prefix(t *testing.T) {
 	}
 
 	release := ueIpChangeRequest("", "")
-	release.RelIpv6AddressPrefix = new(testIpv6Prefix)
+	release.SetRelIpv6AddressPrefix(testIpv6Prefix)
 	if _, problem := updateSmPolicyContextProcedure(release, smPolicyID); problem != nil {
 		t.Fatalf("release refused: %+v", problem)
 	}

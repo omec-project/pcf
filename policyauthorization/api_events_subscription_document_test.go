@@ -28,7 +28,7 @@ func TestPutEventsSubscriptionForwardsTheLocationHeader(t *testing.T) {
 		PcfUe:          &pcfContext.UeContext{Supi: "imsi-208930100007487"},
 	}
 	ctx := models.NewAppSessionContext()
-	ctx.AscReqData = *models.NewNullableAppSessionContextReqData(models.NewAppSessionContextReqData("http://af/notify", ""))
+	ctx.SetAscReqData(*models.NewAppSessionContextReqData("http://af/notify", ""))
 	pcfContext.PCF_Self().AppSessionPool.Store(appSessID, &pcfContext.AppSessionData{
 		AppSessionId:      appSessID,
 		AppSessionContext: ctx,

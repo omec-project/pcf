@@ -99,9 +99,9 @@ func executeNfDiscoveryRequest(
 	}
 
 	pcfSelf := pcfContext.PCF_Self()
-	for _, nfProfile := range result.NfInstances {
+	for _, nfProfile := range result.GetNfInstances() {
 		// checking whether the PCF subscribed to this target nfinstanceid or not
-		if _, ok := pcfSelf.NfStatusSubscriptions.Load(nfProfile.NfInstanceId); !ok {
+		if _, ok := pcfSelf.NfStatusSubscriptions.Load(nfProfile.GetNfInstanceId()); !ok {
 			nfInstanceIdCond := models.NewNfInstanceIdCond()
 			nfInstanceIdCond.SetNfInstanceId(nfProfile.GetNfInstanceId())
 			nrfSubscriptionData := models.SubscriptionData{}
@@ -140,7 +140,7 @@ func SendNFInstancesUDR(nrfUri, id string) string {
 		logger.ConsumerLog.Error(err.Error())
 		return ""
 	}
-	for _, profile := range result.NfInstances {
+	for _, profile := range result.GetNfInstances() {
 		if uri := util.SearchNFServiceUri(profile, models.SERVICENAME_NUDR_DR, models.NFSERVICESTATUS_REGISTERED); uri != "" {
 			return uri
 		}
@@ -169,7 +169,7 @@ func SendNFInstancesAMF(nrfUri string, guami models.Guami, serviceName models.Se
 		logger.ConsumerLog.Error(err.Error())
 		return ""
 	}
-	for _, profile := range result.NfInstances {
+	for _, profile := range result.GetNfInstances() {
 		return util.SearchNFServiceUri(profile, serviceName, models.NFSERVICESTATUS_REGISTERED)
 	}
 	return ""
@@ -184,7 +184,7 @@ var DiscoverUdr = func() {
 	if resp, err := SendSearchNFInstances(self.NrfUri, models.NFTYPE_UDR, models.NFTYPE_PCF, configure); err != nil {
 		logger.ConsumerLog.Errorln(err)
 	} else {
-		for _, nfProfile := range resp.NfInstances {
+		for _, nfProfile := range resp.GetNfInstances() {
 			udruri := util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NUDR_DR, models.NFSERVICESTATUS_REGISTERED)
 			if udruri != "" {
 				self.SetDefaultUdrURI(udruri)

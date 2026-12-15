@@ -80,14 +80,14 @@ func InitPcfContext(context *pcfContext.PCFContext) {
 	context.TimeFormat = configuration.TimeFormat
 	context.DefaultBdtRefId = configuration.DefaultBdtRefId
 	for _, service := range context.NfService {
-		context.PcfServiceUris[service.ServiceName] = service.GetApiPrefix() + "/" + string(service.ServiceName) + "/" + service.Versions[0].ApiVersionInUri
+		context.PcfServiceUris[service.GetServiceName()] = service.GetApiPrefix() + "/" + string(service.GetServiceName()) + "/" + service.GetVersions()[0].GetApiVersionInUri()
 		pcfSuppFeats, err := pcfContext.NewSupportedFeature(service.GetSupportedFeatures())
 		if err != nil {
 			logger.UtilLog.Errorf("NewSupportedFeature error: %+v", err)
 			pcfSuppFeats = pcfContext.NewEmptySupportedFeature()
 		}
-		context.PcfSuppFeats[service.ServiceName] = *pcfSuppFeats
-		if service.ServiceName == models.SERVICENAME_NPCF_POLICYAUTHORIZATION {
+		context.PcfSuppFeats[service.GetServiceName()] = *pcfSuppFeats
+		if service.GetServiceName() == models.SERVICENAME_NPCF_POLICYAUTHORIZATION {
 			warnIncompleteMCPTTPreemption(service.GetSupportedFeatures())
 		}
 	}

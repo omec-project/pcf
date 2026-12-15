@@ -52,10 +52,11 @@ func HTTPNfSubscriptionStatusNotify(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, problemDetails)
 	} else if rsp.Body != nil {
 		c.Data(rsp.Status, "application/json", responseBody.Bytes())
-		if nfSubscriptionStatusNotification.Event != models.NOTIFICATIONEVENTTYPE_NF_DEREGISTERED {
+		if nfSubscriptionStatusNotification.GetEvent() != models.NOTIFICATIONEVENTTYPE_NF_DEREGISTERED {
 			return
 		}
-		nfID := nfSubscriptionStatusNotification.NfProfile.GetNfInstanceId()
+		nfProfile, _ := nfSubscriptionStatusNotification.GetNfProfileOk()
+		nfID := nfProfile.GetNfInstanceId()
 		pcfSelf := pcfContext.PCF_Self()
 		value, found := pcfSelf.NfStatusSubscriptions.Load(nfID)
 		if !found {

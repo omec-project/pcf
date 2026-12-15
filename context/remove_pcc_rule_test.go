@@ -48,8 +48,8 @@ func TestRemovePccRuleKeepsDataAnotherRuleRefersTo(t *testing.T) {
 	if err := policy.RemovePccRule(voice, removed); err != nil {
 		t.Fatal(err)
 	}
-	if decision.ChgDecs != nil || decision.UmDecs != nil {
-		t.Errorf("charging %v and usage monitoring %v left after the last rule", decision.ChgDecs, decision.UmDecs)
+	if decision.HasChgDecs() || decision.HasUmDecs() {
+		t.Errorf("charging %v and usage monitoring %v left after the last rule", decision.GetChgDecs(), decision.GetUmDecs())
 	}
 	if c, listed := removed.GetChgDecs()[chg]; !listed || c != nil {
 		t.Errorf("charging data: listed=%v %+v, want a NULL entry", listed, c)

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/omec-project/openapi/v2"
 	"github.com/omec-project/openapi/v2/models"
 )
 
@@ -19,7 +18,7 @@ func TestMedCompKeysInOrderFollowsTheMediaComponentNumbers(t *testing.T) {
 		"10": {MedCompN: 10},
 	}
 	for range 50 { // a map has no order, so go over it more than once
-		got := medCompKeysInOrder(comps, func(c models.MediaComponent) int32 { return c.MedCompN })
+		got := medCompKeysInOrder(comps, func(c models.MediaComponent) int32 { return c.GetMedCompN() })
 		if want := []string{"a", "b", "c", "10"}; !slices.Equal(got, want) {
 			t.Fatalf("order %v, want %v", got, want)
 		}
@@ -39,7 +38,7 @@ func TestMedCompKeysInOrderToleratesNullComponents(t *testing.T) {
 			if c == nil {
 				return 0
 			}
-			return c.MedCompN
+			return c.GetMedCompN()
 		})
 		if want := []string{"1", "3", "2"}; !slices.Equal(got, want) {
 			t.Fatalf("order %v, want %v", got, want)
@@ -72,11 +71,11 @@ func TestTransferMedCompRmConvertsSubComponentsWithoutAnEventsSubscription(t *te
 		t.Fatalf("%d sub components, want 2", len(subs))
 	}
 	for key, sub := range subs {
-		if sub.EvSubsc != nil {
+		if sub.HasEvSubsc() {
 			t.Errorf("sub component %s got an events subscription it was not given", key)
 		}
 	}
-	if got := subs["1"]; got.GetMarBwDl() != testVideoBw || got.GetMarBwUl() != testVideoBw || len(got.FDescs) != 2 || got.GetFNum() != 1 {
+	if got := subs["1"]; got.GetMarBwDl() != testVideoBw || got.GetMarBwUl() != testVideoBw || len(got.GetFDescs()) != 2 || got.GetFNum() != 1 {
 		t.Errorf("the flow of sub component 1 was not carried over: %+v", got)
 	}
 	if got := subs["2"]; got.GetFlowUsage() != models.FLOWUSAGE_RTCP {
@@ -103,8 +102,7 @@ func TestTransferEvSubscRmKeepsWhatTheSubscriptionHas(t *testing.T) {
 		t.Errorf("without a window of its own the subscription has %d, want the model's default %d", got.GetAvrgWndw(), want)
 	}
 
-	window := int32(30)
-	rm.AvrgWndw = *openapi.NewNullableInt32(&window)
+	rm.SetAvrgWndw(30)
 	if got := transferEvSubscRmToEvSubsc(rm); got == nil || got.GetAvrgWndw() != 30 {
 		t.Errorf("the averaging window was not carried over: %+v", got)
 	}

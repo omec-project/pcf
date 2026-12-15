@@ -81,7 +81,7 @@ func reportToSessions(smPolicy *pcfContext.UeSmPolicyData, notification models.E
 func eventsOf(events ...models.AfEventPcf) models.EventsNotification {
 	notification := models.EventsNotification{}
 	for _, event := range events {
-		notification.EvNotifs = append(notification.EvNotifs, *models.NewAfEventNotification(event))
+		notification.SetEvNotifs(append(notification.GetEvNotifs(), *models.NewAfEventNotification(event)))
 	}
 	return notification
 }
@@ -95,11 +95,11 @@ func TestSmfReportForwardsTheQosNotificationsOfTheSessionsRules(t *testing.T) {
 	uri, received := afEventsReceiver(t)
 	smPolicy, _ := reportSession(t, uri, models.AFEVENTPCF_QOS_NOTIF)
 	notification := eventsOf(models.AFEVENTPCF_QOS_NOTIF)
-	notification.QncReports = []models.QosNotificationControlInfo{
+	notification.SetQncReports([]models.QosNotificationControlInfo{
 		{RefPccRuleIds: []string{testRuleID}, NotifType: models.QOSNOTIFTYPE_NOT_GUARANTEED},
 		{RefPccRuleIds: []string{foreignRuleID}, NotifType: models.QOSNOTIFTYPE_NOT_GUARANTEED},
 		{RefPccRuleIds: []string{foreignRuleID, testRuleID}, NotifType: models.QOSNOTIFTYPE_GUARANTEED},
-	}
+	})
 
 	reportToSessions(smPolicy, notification, nil)
 
@@ -117,7 +117,7 @@ func TestSmfReportForwardsTheQosNotificationsOfTheSessionsRules(t *testing.T) {
 		}
 	}
 	// what the SMF reported is left as it was, for the other sessions it is about
-	if ids := notification.QncReports[2].GetRefPccRuleIds(); len(ids) != 2 {
+	if ids := notification.GetQncReports()[2].GetRefPccRuleIds(); len(ids) != 2 {
 		t.Errorf("the SMF's report was changed: %v", ids)
 	}
 }
@@ -135,8 +135,8 @@ func TestSmfReportOfAFailedRuleReportsItsFlows(t *testing.T) {
 	if len(got) != 1 || len(got[0].GetFailedResourcAllocReports()) != 1 {
 		t.Fatalf("notifications %+v, want one failed resources allocation report", got)
 	}
-	flows := got[0].GetFailedResourcAllocReports()[0].Flows
-	if len(flows) != 1 || flows[0].MedCompN != 1 || len(flows[0].FNums) != 1 || flows[0].FNums[0] != 2 {
+	flows := got[0].GetFailedResourcAllocReports()[0].GetFlows()
+	if len(flows) != 1 || flows[0].GetMedCompN() != 1 || len(flows[0].GetFNums()) != 1 || flows[0].GetFNums()[0] != 2 {
 		t.Errorf("flows %+v, want media component 1, flow 2", flows)
 	}
 	if len(appSession.PccRuleIdMapToCompId) != 0 || len(appSession.RelatedPccRuleIds) != 0 {
@@ -202,8 +202,8 @@ func TestSmfReportOfAFailedRuleSharedBySubComponents(t *testing.T) {
 	if len(got) != 1 || len(got[0].GetFailedResourcAllocReports()) != 1 {
 		t.Fatalf("notifications %+v, want one failed resources allocation report", got)
 	}
-	flows := got[0].GetFailedResourcAllocReports()[0].Flows
-	if len(flows) != 1 || flows[0].MedCompN != 1 || !slices.Equal(flows[0].FNums, []int32{1, 2}) {
+	flows := got[0].GetFailedResourcAllocReports()[0].GetFlows()
+	if len(flows) != 1 || flows[0].GetMedCompN() != 1 || !slices.Equal(flows[0].GetFNums(), []int32{1, 2}) {
 		t.Errorf("flows %+v, want media component 1, flows 1 and 2", flows)
 	}
 	if want := map[string]string{testVideoFlow: testVideoRuleID}; !maps.Equal(appSession.RelatedPccRuleIds, want) {
@@ -245,7 +245,7 @@ func TestSmfReportOfAFailedRuleIsNotLostToAStalledCallback(t *testing.T) {
 
 	smPolicy, _ := reportSession(t, stallingAf.URL+"/events", models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION)
 	second := appSessionOn(t, smPolicy, secondAppSessID)
-	smPolicy.PolicyDecision.PccRules[testRuleID] = models.NewPccRule(testRuleID) // appSessionOn installed it anew
+	smPolicy.PolicyDecision.GetPccRules()[testRuleID] = models.NewPccRule(testRuleID) // appSessionOn installed it anew
 	second.RelatedPccRuleIds = map[string]string{testRuleFlow: testRuleID}
 	second.EventUri = uri
 	second.Events = map[models.AfEventPcf]models.AfNotifMethod{
@@ -279,8 +279,8 @@ func TestSmfReportOfAFailedRuleIsNotLostToAStalledCallback(t *testing.T) {
 	if len(got) != 1 || len(got[0].GetFailedResourcAllocReports()) != 1 {
 		t.Fatalf("notifications to the second AF %+v, want one failed resources allocation report", got)
 	}
-	if flows := got[0].GetFailedResourcAllocReports()[0].Flows; len(flows) != 1 || flows[0].MedCompN != 1 ||
-		!slices.Equal(flows[0].FNums, []int32{2}) {
+	if flows := got[0].GetFailedResourcAllocReports()[0].GetFlows(); len(flows) != 1 || flows[0].GetMedCompN() != 1 ||
+		!slices.Equal(flows[0].GetFNums(), []int32{2}) {
 		t.Errorf("flows %+v, want media component 1, flow 2", flows)
 	}
 }

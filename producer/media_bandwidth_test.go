@@ -38,14 +38,15 @@ func rtpFlow(fNum int32, port, bandwidth string) models.MediaSubComponent {
 		},
 	}
 	if bandwidth != "" {
-		sub.MarBwDl, sub.MarBwUl = new(bandwidth), new(bandwidth)
+		sub.SetMarBwDl(bandwidth)
+		sub.SetMarBwUl(bandwidth)
 	}
 	return sub
 }
 
 func rtcpFlow(port, bandwidth string) models.MediaSubComponent {
 	sub := rtpFlow(2, port, bandwidth)
-	sub.FlowUsage = models.FLOWUSAGE_RTCP.Ptr()
+	sub.SetFlowUsage(models.FLOWUSAGE_RTCP)
 	return sub
 }
 
@@ -54,10 +55,12 @@ func mediaComp(medType models.MediaType, marBw, mirBw string) *models.MediaCompo
 	comp.SetFStatus(models.FLOWSTATUS_ENABLED)
 	comp.SetMedType(medType)
 	if marBw != "" {
-		comp.MarBwDl, comp.MarBwUl = new(marBw), new(marBw)
+		comp.SetMarBwDl(marBw)
+		comp.SetMarBwUl(marBw)
 	}
 	if mirBw != "" {
-		comp.MirBwDl, comp.MirBwUl = new(mirBw), new(mirBw)
+		comp.SetMirBwDl(mirBw)
+		comp.SetMirBwUl(mirBw)
 	}
 	return comp
 }
@@ -116,7 +119,8 @@ func TestUpdateQosInMedSubCompsSumsTheBandwidthOfEveryFlow(t *testing.T) {
 			name: "one sub component, bandwidth on the media component, different in each direction",
 			comp: func() *models.MediaComponent {
 				c := mediaComp(models.MEDIATYPE_AUDIO, "", "")
-				c.MarBwUl, c.MarBwDl = new("1 Mbps"), new("2 Mbps")
+				c.SetMarBwUl("1 Mbps")
+				c.SetMarBwDl("2 Mbps")
 				return c
 			}(),
 			subs:  []models.MediaSubComponent{rtpFlow(1, "49170", "")},
@@ -143,7 +147,7 @@ func TestUpdateQosInMedSubCompsSumsTheBandwidthOfEveryFlow(t *testing.T) {
 			comp: mediaComp(models.MEDIATYPE_VIDEO, "2048 Kbps", "1024 Kbps"),
 			subs: []models.MediaSubComponent{
 				rtpFlow(1, "49180", ""), rtcpFlow("49181", ""),
-				rtpFlow(3, "49182", ""), func() models.MediaSubComponent { s := rtcpFlow("49183", ""); s.FNum = 4; return s }(),
+				rtpFlow(3, "49182", ""), func() models.MediaSubComponent { s := rtcpFlow("49183", ""); s.SetFNum(4); return s }(),
 			},
 			maxDl: videoWithRtcpRate, maxUl: videoWithRtcpRate, // 2048 + 5% of 2048
 			gbrDl: rate1024Kbps, gbrUl: rate1024Kbps,
@@ -153,7 +157,7 @@ func TestUpdateQosInMedSubCompsSumsTheBandwidthOfEveryFlow(t *testing.T) {
 			comp: mediaComp(models.MEDIATYPE_AUDIO, "", ""),
 			subs: func() []models.MediaSubComponent {
 				s := rtpFlow(1, "49170", "128 Kbps")
-				s.FDescs = append(s.FDescs, "permit out 17 from any to "+testUeIp+" 49172", "permit in 17 from "+testUeIp+" 49172 to any")
+				s.SetFDescs(append(s.GetFDescs(), "permit out 17 from any to "+testUeIp+" 49172", "permit in 17 from "+testUeIp+" 49172 to any"))
 				return []models.MediaSubComponent{s}
 			}(),
 			maxDl: "128.000000 Kbps", maxUl: "128.000000 Kbps",
@@ -193,7 +197,7 @@ func util5qiQos() models.QosData {
 func fNums(subs []models.MediaSubComponent) []int32 {
 	out := make([]int32, 0, len(subs))
 	for _, s := range subs {
-		out = append(out, s.FNum)
+		out = append(out, s.GetFNum())
 	}
 	return out
 }
@@ -278,7 +282,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesTheSumOfTheFlows(t *testing.T
 				if problem != nil {
 					t.Fatalf("order %v: %+v", fNums(subs), problem)
 				}
-				qos := (*smPolicy.PolicyDecision.QosDecs)[rule.GetRefQosData()[0]]
+				qos := smPolicy.PolicyDecision.GetQosDecs()[rule.GetRefQosData()[0]]
 				want := pcfContext.ConvertBitRateToString(tc.kbps)
 				if qos.GetGbrDl() != want || qos.GetGbrUl() != want || qos.GetMaxbrDl() != want || qos.GetMaxbrUl() != want {
 					t.Errorf("order %v: GBR dl=%q ul=%q MBR dl=%q ul=%q, want all %q", fNums(subs),
@@ -304,7 +308,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesWhatIsLeftOfTheBudget(t *test
 	if problem != nil {
 		t.Fatalf("the call was refused: %+v", problem)
 	}
-	qos := (*smPolicy.PolicyDecision.QosDecs)[rule.GetRefQosData()[0]]
+	qos := smPolicy.PolicyDecision.GetQosDecs()[rule.GetRefQosData()[0]]
 	if want := pcfContext.ConvertBitRateToString(2000); qos.GetGbrDl() != want || qos.GetGbrUl() != want {
 		t.Errorf("GBR dl=%q ul=%q, want what is left of the budget, %q", qos.GetGbrDl(), qos.GetGbrUl(), want)
 	}
@@ -333,7 +337,7 @@ func TestHandleCombinedMediaSubComponentsRefusesAGuaranteedRateAboveTheBudget(t 
 // Sub components that are removed take no part.
 func TestHandleCombinedMediaSubComponentsIgnoresRemovedSubComponents(t *testing.T) {
 	removed := rtpFlow(3, "49190", "4096 Kbps")
-	removed.FStatus = models.FLOWSTATUS_REMOVED.Ptr()
+	removed.SetFStatus(models.FLOWSTATUS_REMOVED)
 	subs := []models.MediaSubComponent{rtpFlow(1, "49180", "2048 Kbps"), rtcpFlow("49181", "128 Kbps"), removed}
 	smPolicy := newCombinedMediaTestPolicy()
 	ul, dl := 10000.0, 10000.0
@@ -343,7 +347,7 @@ func TestHandleCombinedMediaSubComponentsIgnoresRemovedSubComponents(t *testing.
 	if problem != nil {
 		t.Fatal(problem)
 	}
-	qos := (*smPolicy.PolicyDecision.QosDecs)[rule.GetRefQosData()[0]]
+	qos := smPolicy.PolicyDecision.GetQosDecs()[rule.GetRefQosData()[0]]
 	if want := fmt.Sprintf("%f Kbps", 2176.0); qos.GetGbrDl() != want {
 		t.Errorf("GBR %q, want %q: the removed flow must not count", qos.GetGbrDl(), want)
 	}
@@ -354,10 +358,10 @@ func TestHandleCombinedMediaSubComponentsIgnoresRemovedSubComponents(t *testing.
 // one component taken for another's.
 func TestMediaDemandsFindsHoldersByTheirNumbers(t *testing.T) {
 	voice := mediaComp(models.MEDIATYPE_AUDIO, "", "")
-	voice.MedCompN = 1
+	voice.SetMedCompN(1)
 	voice.SetMedSubComps(map[string]models.MediaSubComponent{"a": rtpFlow(1, "49170", "128 Kbps")})
 	video := mediaComp(models.MEDIATYPE_VIDEO, "", "")
-	video.MedCompN = 2
+	video.SetMedCompN(2)
 	video.SetMedSubComps(map[string]models.MediaSubComponent{
 		"b": rtpFlow(1, "49180", "2048 Kbps"),
 		"c": rtcpFlow("49181", "128 Kbps"),

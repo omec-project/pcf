@@ -54,8 +54,8 @@ func TestSendAppSessionEventNotificationUsesExactCallbackURI(t *testing.T) {
 	select {
 	case notification := <-received:
 		wantEvSubsURI := util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSession.AppSessionId) + "/events-subscription"
-		if notification.EvSubsUri != wantEvSubsURI {
-			t.Fatalf("unexpected evSubsUri %q", notification.EvSubsUri)
+		if notification.GetEvSubsUri() != wantEvSubsURI {
+			t.Fatalf("unexpected evSubsUri %q", notification.GetEvSubsUri())
 		}
 	default:
 		t.Fatal("expected callback request")
@@ -95,8 +95,8 @@ func TestSendAppSessionTerminationUsesExactCallbackURI(t *testing.T) {
 	select {
 	case terminationInfo := <-received:
 		wantResURI := util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSession.AppSessionId)
-		if terminationInfo.ResUri != wantResURI {
-			t.Fatalf("unexpected resUri %q", terminationInfo.ResUri)
+		if terminationInfo.GetResUri() != wantResURI {
+			t.Fatalf("unexpected resUri %q", terminationInfo.GetResUri())
 		}
 	default:
 		t.Fatal("expected callback request")
@@ -127,10 +127,10 @@ func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testi
 	if got, want := pccRule.GetPccRuleId(), "1"; got != want {
 		t.Fatalf("unexpected PCC rule ID %q, want %q", got, want)
 	}
-	if got := len(pccRule.FlowInfos); got != len(flowInfos) {
+	if got := len(pccRule.GetFlowInfos()); got != len(flowInfos) {
 		t.Fatalf("unexpected flow count %d, want %d", got, len(flowInfos))
 	}
-	for index, flowInfo := range pccRule.FlowInfos {
+	for index, flowInfo := range pccRule.GetFlowInfos() {
 		if got, want := flowInfo.GetPackFiltId(), util.GetPackFiltId(int32(1+index)); got != want {
 			t.Fatalf("unexpected PackFiltId at index %d: %q, want %q", index, got, want)
 		}
@@ -138,12 +138,12 @@ func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testi
 			t.Fatalf("unexpected PackFilt mapping for %q: %q", flowInfo.GetPackFiltId(), got)
 		}
 	}
-	if smPolicy.PolicyDecision.TraffContDecs == nil {
+	if !smPolicy.PolicyDecision.HasTraffContDecs() {
 		t.Fatal("expected Traffic Control data to be created")
 	}
-	tcData, ok := (*smPolicy.PolicyDecision.TraffContDecs)[pccRule.RefTcData[0]]
+	tcData, ok := smPolicy.PolicyDecision.GetTraffContDecs()[pccRule.GetRefTcData()[0]]
 	if !ok {
-		t.Fatalf("expected Traffic Control data %q to exist", pccRule.RefTcData[0])
+		t.Fatalf("expected Traffic Control data %q to exist", pccRule.GetRefTcData()[0])
 	}
 	if got, want := tcData.GetFlowStatus(), models.FLOWSTATUS_ENABLED; got != want {
 		t.Fatalf("unexpected flow status %q, want %q", got, want)
@@ -159,7 +159,7 @@ func TestHandleCombinedMediaSubComponentsSharesOnlyARuleWithTheSameFlows(t *test
 			FlowDescription: new("permit out ip from any to 10.0.0.1"),
 			PackFiltId:      new("77"),
 		}}, "")
-		smPolicy.PolicyDecision.PccRules[existingRule.GetPccRuleId()] = existingRule
+		smPolicy.PolicyDecision.GetPccRules()[existingRule.GetPccRuleId()] = existingRule
 		smPolicy.PackFiltMapToPccRuleId["77"] = existingRule.GetPccRuleId()
 		smPolicy.PackFiltIdGenarator = 5
 		return smPolicy, existingRule
@@ -309,17 +309,17 @@ func TestHandleCombinedMediaSubComponentsAuthorisesGbr5QIAboveFour(t *testing.T)
 	if problemDetails != nil {
 		t.Fatalf("unexpected problem details: %+v", problemDetails)
 	}
-	if pccRule == nil || len(pccRule.RefQosData) == 0 {
+	if pccRule == nil || len(pccRule.GetRefQosData()) == 0 {
 		t.Fatal("expected a PCC rule referencing QoS data")
 		return
 	}
-	if smPolicy.PolicyDecision.QosDecs == nil {
+	if !smPolicy.PolicyDecision.HasQosDecs() {
 		t.Fatal("expected QoS decisions to be created")
 		return
 	}
-	qosData, ok := (*smPolicy.PolicyDecision.QosDecs)[pccRule.RefQosData[0]]
+	qosData, ok := smPolicy.PolicyDecision.GetQosDecs()[pccRule.GetRefQosData()[0]]
 	if !ok {
-		t.Fatalf("expected QoS data %q to exist", pccRule.RefQosData[0])
+		t.Fatalf("expected QoS data %q to exist", pccRule.GetRefQosData()[0])
 	}
 	if qosData.GetGbrUl() == "" || qosData.GetGbrDl() == "" {
 		t.Errorf("a GBR 5QI must be authorised a guaranteed rate, got UL %q and DL %q",
