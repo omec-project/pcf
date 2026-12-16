@@ -67,12 +67,21 @@ func reportSession(t *testing.T, uri string, events ...models.AfEventPcf) (*pcfC
 	return smPolicy, appSession
 }
 
-// reportToSessions is what the SM policy update does with an SMF report: it takes what each session's
-// notification is built from under PolicyMu, and sends the notifications once it has released it.
+// reportToSessions is what the SM policy update does with an SMF report: it removes the failed rules and
+// takes what each session's notification is built from under PolicyMu, and sends the notifications once it
+// has released it.
 func reportToSessions(smPolicy *pcfContext.UeSmPolicyData, notification models.EventsNotification,
 	failRules []models.RuleReport,
 ) {
 	smPolicy.PolicyMu.Lock()
+	for _, id := range ruleIdsOf(failRules) {
+		if _, exists := smPolicy.PolicyDecision.GetPccRules()[id]; !exists {
+			continue // the same failure, reported again
+		}
+		if err := smPolicy.RemovePccRule(id, nil); err != nil {
+			panic(err)
+		}
+	}
 	reports := appSessionReports(smPolicy, ruleIdsOf(failRules), nil)
 	smPolicy.PolicyMu.Unlock()
 	sendSmPolicyRelatedAppSessionNotification(reports, notification, nil)

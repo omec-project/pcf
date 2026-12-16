@@ -551,6 +551,12 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 	smPolicyContext := smPolicy.PolicyContext
 	errCause := ""
 
+	// Only a UE-initiated request has a PCC rule modified here.
+	recordChangedRules := func() {}
+	if request.HasUeInitResReq() {
+		recordChangedRules = smPolicy.TrackPccRuleChanges()
+	}
+
 	// For App Session Notification
 	afEventsNotification := models.EventsNotification{}
 	for _, trigger := range request.GetRepPolicyCtrlReqTriggers() {
@@ -584,11 +590,16 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 					break
 				}
 				// TODO: Packet Filters are covered by outstanding pcc rule
-				id := smPolicy.PccRuleIdGenarator
 				infos := util.ConvertPacketInfoToFlowInformation(req.GetPackFiltInfo())
 				if infos == nil {
 					errCause = "Failed to convert packet filter info"
 					break
+				}
+				id, err := allocatePccRuleId(smPolicy)
+				if err != nil {
+					problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_TRAFFIC_MAPPING_INFO_REJECTED)
+					logger.SMpolicyLog.Warnln(problemDetail.GetDetail())
+					return nil, problemDetail
 				}
 				// Set PackFiltId
 				for i := range infos {
@@ -618,7 +629,6 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				for _, info := range infos {
 					smPolicy.PackFiltMapToPccRuleId[info.GetPackFiltId()] = pccRule.GetPccRuleId()
 				}
-				smPolicy.PccRuleIdGenarator++
 			case models.RULEOPERATION_DELETE_PCC_RULE:
 				if req.GetPccRuleId() == "" {
 					errCause = "Parameter Erroneous/Missing in Create Pcc Rule"
@@ -900,12 +910,30 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 		}
 	}
 
+	// Before the rule reports, which put rules back to what they were.
+	recordChangedRules()
+
 	var successRules, failRules []models.RuleReport
 	for _, rule := range request.GetRuleReports() {
-		if rule.GetRuleStatus() == models.RULESTATUS_ACTIVE {
+		if rule.GetRuleStatus() == models.RULESTATUS_ACTIVE && !rule.HasFailureCode() {
 			successRules = append(successRules, rule)
+			for _, pccRuleID := range rule.GetPccRuleIds() {
+				smPolicy.ConfirmPccRule(pccRuleID)
+			}
+			continue
+		}
+		failRules = append(failRules, rule)
+		// A rule whose modification failed is still active, as it was before it (TS 29.512, clause
+		// 4.2.4.15): it is kept, for the SMF enforces it until it is told to remove it, and put back to what
+		// the SMF enforces.
+		if rule.GetRuleStatus() == models.RULESTATUS_ACTIVE {
+			for _, pccRuleID := range rule.GetPccRuleIds() {
+				if !smPolicy.RestorePccRule(pccRuleID) {
+					logger.SMpolicyLog.Warnf("the SMF failed to modify PCC rule [%s] (%s), of which no earlier version is known",
+						pccRuleID, rule.GetFailureCode())
+				}
+			}
 		} else {
-			failRules = append(failRules, rule)
 			// release fail pccRules in SmPolicy
 			for _, pccRuleID := range rule.GetPccRuleIds() {
 				if err := smPolicy.RemovePccRule(pccRuleID, nil); err != nil {
@@ -1055,7 +1083,8 @@ func appSessionReports(smPolicy *pcfContext.UeSmPolicyData, failedRuleIDs, succe
 
 // appSessionReportView copies what the notification of an SMF report to appSession is built from, and releases
 // the session's mappings of the rules the SMF failed to install, whose rules the caller has already removed: the
-// session no longer has them, whether or not it subscribed to the failure. The caller holds PolicyMu.
+// session no longer has them, whether or not it subscribed to the failure. A rule the SMF only failed to modify
+// is still there, and keeps its mappings. The caller holds PolicyMu.
 //
 // It goes by RelatedPccRuleIds, which maps each media component or sub component to its rule. Several sub
 // components of a media component share one rule, and the reverse map, PccRuleIdMapToCompId, keeps only one
@@ -1071,14 +1100,14 @@ func appSessionReportView(smPolicy *pcfContext.UeSmPolicyData, appSession *pcfCo
 		failedFlows:  mediaFlowsOfRules(failedRuleIDs, appSession.RelatedPccRuleIds),
 		successFlows: mediaFlowsOfRules(successRuleIDs, appSession.RelatedPccRuleIds),
 	}
+	pccRules := smPolicy.PolicyDecision.GetPccRules()
 	for key, pccRuleID := range appSession.RelatedPccRuleIds {
-		if slices.Contains(failedRuleIDs, pccRuleID) {
+		if _, kept := pccRules[pccRuleID]; !kept && slices.Contains(failedRuleIDs, pccRuleID) {
 			delete(appSession.RelatedPccRuleIds, key)
 			delete(appSession.PccRuleIdMapToCompId, pccRuleID)
 		}
 	}
 	view.rules = make(map[string]bool, len(appSession.RelatedPccRuleIds))
-	pccRules := smPolicy.PolicyDecision.GetPccRules()
 	for _, pccRuleID := range appSession.RelatedPccRuleIds {
 		if view.rules[pccRuleID] {
 			continue // a rule several sub components share

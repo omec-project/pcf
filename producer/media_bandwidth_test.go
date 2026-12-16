@@ -278,7 +278,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesTheSumOfTheFlows(t *testing.T
 				ul, dl := 10000.0, 10000.0
 				smPolicy.SeedRemainGbr(&ul, &dl)
 
-				rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(tc.media, "", ""), subs, tc.var5qi, flowInfosOf(t, subs), 0, pendingMedia{})
+				rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(tc.media, "", ""), subs, tc.var5qi, flowInfosOf(t, subs), firstPrecedence(smPolicy), pendingMedia{})
 				if problem != nil {
 					t.Fatalf("order %v: %+v", fNums(subs), problem)
 				}
@@ -304,7 +304,7 @@ func TestHandleCombinedMediaSubComponentsGuaranteesWhatIsLeftOfTheBudget(t *test
 	ul, dl := 2000.0, 2000.0 // less than the 2176 the flows add up to
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
+	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), firstPrecedence(smPolicy), pendingMedia{})
 	if problem != nil {
 		t.Fatalf("the call was refused: %+v", problem)
 	}
@@ -325,7 +325,7 @@ func TestHandleCombinedMediaSubComponentsRefusesAGuaranteedRateAboveTheBudget(t 
 	ul, dl := 2000.0, 2000.0
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	_, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", "3000 Kbps"), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
+	_, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", "3000 Kbps"), subs, 2, flowInfosOf(t, subs), firstPrecedence(smPolicy), pendingMedia{})
 	if problem == nil {
 		t.Fatal("a guaranteed rate above the budget was accepted")
 	}
@@ -343,7 +343,7 @@ func TestHandleCombinedMediaSubComponentsIgnoresRemovedSubComponents(t *testing.
 	ul, dl := 10000.0, 10000.0
 	smPolicy.SeedRemainGbr(&ul, &dl)
 
-	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), 0, pendingMedia{})
+	rule, problem := handleCombinedMediaSubComponents(smPolicy, mediaComp(models.MEDIATYPE_VIDEO, "", ""), subs, 2, flowInfosOf(t, subs), firstPrecedence(smPolicy), pendingMedia{})
 	if problem != nil {
 		t.Fatal(problem)
 	}

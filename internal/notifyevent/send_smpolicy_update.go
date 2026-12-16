@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -46,12 +47,26 @@ func (e SendSMpolicyUpdateNotifyEvent) Handle() {
 // TS 29.512 defines the callback as {notificationUri}/update -- the SMF supplies the base resource
 // at policy-create time and advertises it without the suffix, so posting the base returns 404.
 //
-// The suffix is added here **only when absent**, because this sender has two kinds of caller.
-// The application-function paths reach it through DispatchSendSMPolicyUpdateNotifyEvent, which
-// has always appended the suffix itself; appending again produced /update/update and a 404 that
-// looked exactly like the one this is meant to prevent. The polled trigger calls this sender
-// directly and has no dispatcher to do it.
+// This is the one place it is added, for the application-function paths, which reach the sender
+// through DispatchSendSMPolicyUpdateNotifyEvent, and for the polled trigger, which calls it
+// directly. It is added only when absent, for an SMF that advertises the whole callback.
 const smPolicyUpdateNotificationPath = "/update"
+
+// smPolicyUpdateNotificationURI is the callback of the notification URI an SMF supplied. The suffix
+// goes on the path: a URI with a query has its query after it.
+func smPolicyUpdateNotificationURI(notificationURI string) (string, error) {
+	parsed, err := url.Parse(notificationURI)
+	if err != nil {
+		return "", fmt.Errorf("parsing the notification URI: %w", err)
+	}
+	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
+	parsed.RawPath = strings.TrimSuffix(parsed.RawPath, "/")
+	if !strings.HasSuffix(parsed.Path, smPolicyUpdateNotificationPath) {
+		parsed = parsed.JoinPath(smPolicyUpdateNotificationPath)
+	}
+
+	return parsed.String(), nil
+}
 
 // ErrNoAnswer marks a send the SMF never answered: the connection failed, or the request timed out
 // before a response came back.
@@ -81,9 +96,9 @@ func SendSMPolicyUpdateNotification(uri string, request *models.SmPolicyNotifica
 		return fmt.Errorf("marshalling the request: %w", err)
 	}
 
-	uri = strings.TrimSuffix(uri, "/")
-	if !strings.HasSuffix(uri, smPolicyUpdateNotificationPath) {
-		uri += smPolicyUpdateNotificationPath
+	uri, err = smPolicyUpdateNotificationURI(uri)
+	if err != nil {
+		return err
 	}
 
 	requestCtx, cancel := context.WithTimeout(context.Background(), sendSMPolicyUpdateNotifyTimeout)

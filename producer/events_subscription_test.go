@@ -193,8 +193,9 @@ func TestModAppSessionQosNotifSendsTheNewQncToTheSmf(t *testing.T) {
 	appSessionOn(t, smPolicy, id)
 
 	update := models.NewAppSessionContextUpdateData()
-	update.SetEvSubsc(
-		*models.NewEventsSubscReqDataRm([]models.AfEventSubscription{*models.NewAfEventSubscription(models.AFEVENTPCF_QOS_NOTIF)}))
+	evSubsc := models.NewEventsSubscReqDataRm([]models.AfEventSubscription{*models.NewAfEventSubscription(models.AFEVENTPCF_QOS_NOTIF)})
+	evSubsc.SetNotifUri(testAfEventsURI)
+	update.SetEvSubsc(*evSubsc)
 	if problem, _ := ModAppSessionContextProcedure(id, *update); problem != nil {
 		t.Fatalf("unexpected problem details: %+v", problem)
 	}

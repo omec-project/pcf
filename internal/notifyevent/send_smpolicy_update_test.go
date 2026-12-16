@@ -17,12 +17,10 @@ import (
 //
 // TS 29.512 defines the callback as {notificationUri}/update, and the SMF registers
 // POST /nsmf-callback/sm-policies/{smContextRef}/update while advertising the URI without the
-// suffix, so the polled trigger -- which calls this sender directly -- has to add it.
+// suffix, so this sender has to add it, to the path: a URI with a query has its query after it.
 //
-// The already-suffixed case is the one that matters most. The application-function callers reach
-// this sender through DispatchSendSMPolicyUpdateNotifyEvent, which has appended the suffix since
-// long before this change, so appending here unconditionally produced /update/update -- a 404
-// indistinguishable from the one the suffix exists to prevent.
+// A URI that already ends in the suffix is left as it is. Appending there produced /update/update -- a
+// 404 indistinguishable from the one the suffix exists to prevent.
 func TestNotificationGoesToTheUpdateCallback(t *testing.T) {
 	const (
 		base     = "/nsmf-callback/sm-policies/ref-1"
@@ -36,15 +34,18 @@ func TestNotificationGoesToTheUpdateCallback(t *testing.T) {
 	}{
 		{"base uri", base, callback},
 		{"trailing slash", base + "/", callback},
-		{"already suffixed by the dispatcher", callback, callback},
+		{"already suffixed", callback, callback},
 		{"suffixed with a trailing slash", callback + "/", callback},
+		{"with a query", base + "?ref=1", callback + "?ref=1"},
+		{"suffixed, with a query", callback + "?ref=1", callback + "?ref=1"},
+		{"query that ends as the suffix", base + "?next=/update", callback + "?next=/update"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotPath string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotPath = r.URL.Path
+				gotPath = r.URL.RequestURI()
 				w.WriteHeader(http.StatusNoContent)
 			}))
 			defer srv.Close()

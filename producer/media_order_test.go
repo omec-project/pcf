@@ -109,7 +109,7 @@ func TestTransferEvSubscRmKeepsWhatTheSubscriptionHas(t *testing.T) {
 }
 
 // The AF writes a flow "permit in" for the uplink and "permit out" for the downlink; a PCC rule writes it "permit
-// out" and gives its direction apart. Only the keyword at the start is the direction.
+// out", from the remote end to the UE, and gives its direction apart. Only the keyword at the start is the direction.
 func TestFlowDescFromN5toN7(t *testing.T) {
 	const downlink = "permit out 17 from any to 10.45.0.2 49170"
 	cases := []struct {
@@ -117,9 +117,10 @@ func TestFlowDescFromN5toN7(t *testing.T) {
 		dir    models.FlowDirectionRm
 	}{
 		{downlink, downlink, models.FLOWDIRECTIONRM_DOWNLINK},
-		{"permit in 17 from 10.45.0.2 49170 to any", "permit out 17 from 10.45.0.2 49170 to any", models.FLOWDIRECTIONRM_UPLINK},
+		{"permit in 17 from 10.45.0.2 49170 to any", downlink, models.FLOWDIRECTIONRM_UPLINK},
+		{"permit in 17 from 10.45.0.2 49170 to 192.0.2.1 5004", "permit out 17 from 192.0.2.1 5004 to 10.45.0.2 49170", models.FLOWDIRECTIONRM_UPLINK},
 		{"permit inout 17 from any to 10.45.0.2 49170", downlink, models.FLOWDIRECTIONRM_BIDIRECTIONAL},
-		{"permit in ip from any to any permit in", "permit out ip from any to any permit in", models.FLOWDIRECTIONRM_UPLINK},
+		{"permit out ip from any to any permit in", "permit out ip from any to any permit in", models.FLOWDIRECTIONRM_DOWNLINK},
 	}
 	for _, tc := range cases {
 		n7, dir, err := flowDescFromN5toN7(tc.n5)
@@ -127,7 +128,10 @@ func TestFlowDescFromN5toN7(t *testing.T) {
 			t.Errorf("%q: %q %v %v, want %q %v", tc.n5, n7, dir, err, tc.n7, tc.dir)
 		}
 	}
-	for _, bad := range []string{"permit inbound 17 from any to any", "deny out ip from any to any", ""} {
+	for _, bad := range []string{
+		"permit inbound 17 from any to any", "deny out ip from any to any", "",
+		"permit in ip from any", "permit in ip from any to", "permit in ip to any from any", "permit in ip from to any", "permit in ip from any to any permit in",
+	} {
 		if n7, dir, err := flowDescFromN5toN7(bad); err == nil {
 			t.Errorf("%q: %q %v, want an error", bad, n7, dir)
 		}

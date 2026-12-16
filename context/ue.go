@@ -135,6 +135,12 @@ type UeSmPolicyData struct {
 	// when the holder that suggested other values lets go of it. It is guarded by PolicyMu, restored
 	// by SnapshotForRollback and dropped with the QoS data by RemovePccRule.
 	baseArps map[string]models.Arp
+	// dynamicPccRules are the PCC rules the PCF made itself, for an application function or at the UE's
+	// request, by identifier: the others are the slice policy's, which these take precedence over. priorPccRules is
+	// what PCC rules were before a modification the SMF has not confirmed (see TrackPccRuleChanges). Both are
+	// guarded by PolicyMu, restored by SnapshotForRollback and dropped with the rule by RemovePccRule.
+	dynamicPccRules map[string]bool
+	priorPccRules   map[string]*pccRuleVersion
 	// related to UDR Subscription Data
 	SmPolicyData *models.SmPolicyData // Svbscription Data
 	// related to Policy
@@ -158,7 +164,8 @@ type UeSmPolicyData struct {
 	//
 	//   - RemovePccRule, ArrangeExistEventSubscription and the GBR budget's operations --
 	//     IncreaseRemainGBR, DecreaseRemainGBR, ReplaceGbrDebit, DebitForAuthorizedQos and
-	//     RemainingGbrKbps -- BaseArp, SetBaseArp and SnapshotForRollback do NOT take PolicyMu;
+	//     RemainingGbrKbps -- BaseArp, SetBaseArp, SnapshotForRollback and the operations of
+	//     pcc_rule_version.go do NOT take PolicyMu;
 	//     their callers hold it. All of them are reached
 	//     from inside a handler's locked region, and a sync.RWMutex is not reentrant, so acquiring
 	//     it there would wedge the session for good.
@@ -452,6 +459,9 @@ func (policy *UeSmPolicyData) StorePolicyDecisionIfUntouched(basedOn, decision *
 	// No application session holds a rule of the new decision, and its QoS data may have other ARPs
 	// than those recorded for the old one, so none of them is a base to come back to (see baseArps).
 	policy.baseArps = nil
+	// Nor is any of its rules one the PCF made itself, or one with a version to go back to.
+	policy.dynamicPccRules = nil
+	policy.priorPccRules = nil
 
 	return true
 }
@@ -493,6 +503,8 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 	}
 	// Out of the decision first, so that what it refers to is counted only among the rules that stay.
 	delete(decision.GetPccRules(), pccRuleId)
+	delete(policy.dynamicPccRules, pccRuleId)
+	delete(policy.priorPccRules, pccRuleId)
 	deleted := deletedSmPolicyDec != nil
 	if deleted {
 		if !deletedSmPolicyDec.HasPccRules() {
@@ -978,6 +990,8 @@ func (policy *UeSmPolicyData) SnapshotForRollback() (restore func()) {
 	packFilts := maps.Clone(policy.PackFiltMapToPccRuleId)
 	debits := maps.Clone(policy.gbrDebits)
 	baseArps := maps.Clone(policy.baseArps)
+	dynamicRules := maps.Clone(policy.dynamicPccRules)
+	priorRules := maps.Clone(policy.priorPccRules)
 	restoreGbr := policy.snapshotRemainGbr()
 	packFiltGen, pccRuleGen, chargingGen := policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator
 	return func() {
@@ -988,6 +1002,8 @@ func (policy *UeSmPolicyData) SnapshotForRollback() (restore func()) {
 		policy.PackFiltMapToPccRuleId = maps.Clone(packFilts)
 		policy.gbrDebits = maps.Clone(debits)
 		policy.baseArps = maps.Clone(baseArps)
+		policy.dynamicPccRules = maps.Clone(dynamicRules)
+		policy.priorPccRules = maps.Clone(priorRules)
 		restoreGbr()
 		policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator = packFiltGen, pccRuleGen, chargingGen
 	}
