@@ -550,15 +550,59 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 	smPolicyDecision := smPolicy.PolicyDecision
 	smPolicyContext := smPolicy.PolicyContext
 	errCause := ""
+	// A refused UE resource request, answered with its own cause. Like errCause, it is answered only once the
+	// rule reports this request carries have been passed on to the application functions: the failed rules are
+	// removed already, and their sessions are to be told and to let go of them whatever the answer.
+	var rejected *models.ProblemDetails
 
+	// For App Session Notification
+	afEventsNotification := models.EventsNotification{}
+
+	// The rule reports first: they are about the decisions the SMF was given before this request, and settle
+	// only the outcomes awaited of those. The answer to it is recorded after them, from what they leave.
+	var failRules []models.RuleReport
+	var successRuleIDs, refusedRuleIDs []string
+	for _, rule := range request.GetRuleReports() {
+		if rule.GetRuleStatus() == models.RULESTATUS_ACTIVE && !rule.HasFailureCode() {
+			for _, pccRuleID := range rule.GetPccRuleIds() {
+				if smPolicy.ConfirmPccRule(pccRuleID) {
+					successRuleIDs = append(successRuleIDs, pccRuleID)
+				}
+			}
+			continue
+		}
+		failRules = append(failRules, rule)
+		// A rule whose modification failed is still active, as it was before it (TS 29.512, clause
+		// 4.2.4.15): it is kept, for the SMF enforces it until it is told to remove it, and put back below to
+		// what the SMF enforces.
+		if rule.GetRuleStatus() == models.RULESTATUS_ACTIVE {
+			refusedRuleIDs = append(refusedRuleIDs, rule.GetPccRuleIds()...)
+		} else {
+			// release fail pccRules in SmPolicy
+			for _, pccRuleID := range rule.GetPccRuleIds() {
+				if err := smPolicy.RemovePccRule(pccRuleID, nil); err != nil {
+					logger.SMpolicyLog.Warnf(
+						"SM Policy Notification about failed installing PccRule[%s]", err.Error())
+				}
+			}
+		}
+	}
+	// Together, for rules share data that goes back only if all of them do.
+	if unknown := smPolicy.RefusePccRules(refusedRuleIDs); len(unknown) > 0 {
+		logger.SMpolicyLog.Warnf("the SMF failed to modify PCC rules %v, of which no earlier version is known", unknown)
+	}
+	if len(failRules) > 0 {
+		afNotif := models.AfEventNotification{
+			Event: models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION,
+		}
+		afEventsNotification.SetEvNotifs(append(afEventsNotification.GetEvNotifs(), afNotif))
+	}
 	// Only a UE-initiated request has a PCC rule modified here.
-	recordChangedRules := func() {}
+	var recordChangedRules func(*models.SmPolicyDecision, []string) []string
 	if request.HasUeInitResReq() {
 		recordChangedRules = smPolicy.TrackPccRuleChanges()
 	}
 
-	// For App Session Notification
-	afEventsNotification := models.EventsNotification{}
 	for _, trigger := range request.GetRepPolicyCtrlReqTriggers() {
 		switch trigger {
 		case models.POLICYCONTROLREQUESTTRIGGER_PLMN_CH: // PLMN Change
@@ -599,7 +643,8 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				if err != nil {
 					problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_TRAFFIC_MAPPING_INFO_REJECTED)
 					logger.SMpolicyLog.Warnln(problemDetail.GetDetail())
-					return nil, problemDetail
+					rejected = problemDetail
+					break
 				}
 				// Set PackFiltId
 				for i := range infos {
@@ -615,7 +660,8 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				if err != nil {
 					problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_TRAFFIC_MAPPING_INFO_REJECTED)
 					logger.SMpolicyLog.Warnln(problemDetail.GetDetail())
-					return nil, problemDetail
+					rejected = problemDetail
+					break
 				}
 				qosData.SetGbrDl(gbrDl)
 				qosData.SetGbrUl(gbrUl)
@@ -668,7 +714,8 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 							if err != nil {
 								problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_TRAFFIC_MAPPING_INFO_REJECTED)
 								logger.SMpolicyLog.Warnln(problemDetail.GetDetail())
-								return nil, problemDetail
+								rejected = problemDetail
+								break
 							}
 							qosData.SetVar5qi(reqQos.GetVar5qi())
 							qosData.SetGbrDl(gbrDl)
@@ -910,61 +957,39 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 		}
 	}
 
-	// Before the rule reports, which put rules back to what they were.
-	recordChangedRules()
+	failed := errCause != "" || rejected != nil
+	var askedRuleIDs []string
+	if recordChangedRules != nil && !failed {
+		askedRuleIDs = recordChangedRules(smPolicyDecision, nil)
+	}
 
-	var successRules, failRules []models.RuleReport
-	for _, rule := range request.GetRuleReports() {
-		if rule.GetRuleStatus() == models.RULESTATUS_ACTIVE && !rule.HasFailureCode() {
-			successRules = append(successRules, rule)
-			for _, pccRuleID := range rule.GetPccRuleIds() {
-				smPolicy.ConfirmPccRule(pccRuleID)
-			}
-			continue
-		}
-		failRules = append(failRules, rule)
-		// A rule whose modification failed is still active, as it was before it (TS 29.512, clause
-		// 4.2.4.15): it is kept, for the SMF enforces it until it is told to remove it, and put back to what
-		// the SMF enforces.
-		if rule.GetRuleStatus() == models.RULESTATUS_ACTIVE {
-			for _, pccRuleID := range rule.GetPccRuleIds() {
-				if !smPolicy.RestorePccRule(pccRuleID) {
-					logger.SMpolicyLog.Warnf("the SMF failed to modify PCC rule [%s] (%s), of which no earlier version is known",
-						pccRuleID, rule.GetFailureCode())
-				}
-			}
-		} else {
-			// release fail pccRules in SmPolicy
-			for _, pccRuleID := range rule.GetPccRuleIds() {
-				if err := smPolicy.RemovePccRule(pccRuleID, nil); err != nil {
-					logger.SMpolicyLog.Warnf(
-						"SM Policy Notification about failed installing PccRule[%s]", err.Error())
-				}
-			}
-		}
-	}
-	if len(failRules) > 0 {
-		afNotif := models.AfEventNotification{
-			Event: models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION,
-		}
-		afEventsNotification.SetEvNotifs(append(afEventsNotification.GetEvNotifs(), afNotif))
-	}
 	// What each application session's notification is built from is taken here, under the lock that
 	// removed the failed rules, with the release of the sessions' mappings of them: once the lock is
 	// released, a modification of a session could map its media to other rules, and the failure of the
 	// ones it had would no longer be found to report.
 	var reports []appSessionReport
 	if afEventsNotification.GetEvNotifs() != nil {
-		reports = appSessionReports(smPolicy, ruleIdsOf(failRules), ruleIdsOf(successRules))
+		reports = appSessionReports(smPolicy, ruleIdsOf(failRules), successRuleIDs)
 	}
 	// The response is marshalled by the HTTP layer after this returns, so it cannot be the stored
 	// decision itself. Snapshot taken while the lock is still held, then released — the
 	// notifications below send to application functions over the network.
 	answered := snapshotForNotification(smPolicyDecision)
+	if recordChangedRules == nil {
+		leaveOutAwaitedRules(smPolicy, answered)
+		if !failed {
+			askedRuleIDs = smPolicy.AwaitUndelivered(answered)
+		}
+		smPolicy.LeaveOutRefusedData(answered)
+	}
+	requestAllocationReports(answered, askedRuleIDs)
 	unlockPolicy()
 
 	sendSmPolicyRelatedAppSessionNotification(reports, afEventsNotification, request.GetAccuUsageReports())
 
+	if rejected != nil {
+		return nil, rejected
+	}
 	if errCause != "" {
 		problemDetail := util.GetProblemDetail(errCause, util.ERROR_TRIGGER_EVENT)
 		logger.SMpolicyLog.Warnln(errCause)
@@ -973,6 +998,41 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 	logger.SMpolicyLog.Debugf("SMPolicy smPolicyID[%s] Update", smPolicyID)
 	// message.SendHttpResponseMessage(httpChannel, nil, http.StatusOK, *smPolicyDecision)
 	return answered, nil
+}
+
+// leaveOutAwaitedRules takes out of answered, a copy of the decision, the PCC rules with an outcome the SMF has yet
+// to report, and the data only they refer to. The SMF has been given them, and can hold them behind a procedure
+// in progress: repeated in an answer, a modification it goes on to refuse would be tried again. A decision is a
+// change to the policy in force, so what it leaves out stays as it is (TS 29.512, clause 4.2.6.1). The caller
+// holds PolicyMu.
+func leaveOutAwaitedRules(smPolicy *pcfContext.UeSmPolicyData, answered *models.SmPolicyDecision) {
+	rules := answered.GetPccRules()
+	awaited := make(map[string]*models.PccRule)
+	for id, rule := range rules {
+		if smPolicy.AwaitsPccRuleOutcome(id) {
+			awaited[id] = rule
+			delete(rules, id)
+		}
+	}
+	for _, rule := range awaited {
+		leaveOutUnreferenced(answered.GetQosDecs(), rule, rules, (*models.PccRule).GetRefQosData)
+		leaveOutUnreferenced(answered.GetTraffContDecs(), rule, rules, (*models.PccRule).GetRefTcData)
+		leaveOutUnreferenced(answered.GetChgDecs(), rule, rules, (*models.PccRule).GetRefChgData)
+		leaveOutUnreferenced(answered.GetUmDecs(), rule, rules, (*models.PccRule).GetRefUmData)
+	}
+}
+
+// leaveOutUnreferenced deletes from decs what rule refers to and none of rules does.
+func leaveOutUnreferenced[T any](decs map[string]*T, rule *models.PccRule, rules map[string]*models.PccRule,
+	refs func(*models.PccRule) []string,
+) {
+	for _, id := range refs(rule) {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(rules)), func(other *models.PccRule) bool {
+			return slices.Contains(refs(other), id)
+		}) {
+			delete(decs, id)
+		}
+	}
 }
 
 // sendSmPolicyRelatedAppSessionNotification tells the application functions of the SM policy's application

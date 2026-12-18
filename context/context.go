@@ -83,6 +83,9 @@ type AppSessionData struct {
 	// EventSubscription
 	Events   map[models.AfEventPcf]models.AfNotifMethod
 	EventUri string
+	// UsageMonitoringId identifies the usage monitoring data of the sponsored connectivity the session has its
+	// PCC rules monitored for, empty if it has none. It is guarded by the SM policy's PolicyMu.
+	UsageMonitoringId string
 
 	AppSessionId string
 

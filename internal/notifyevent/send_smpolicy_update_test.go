@@ -39,6 +39,11 @@ func TestNotificationGoesToTheUpdateCallback(t *testing.T) {
 		{"with a query", base + "?ref=1", callback + "?ref=1"},
 		{"suffixed, with a query", callback + "?ref=1", callback + "?ref=1"},
 		{"query that ends as the suffix", base + "?next=/update", callback + "?next=/update"},
+		// An escaped slash belongs to the resource identifier: it is neither trimmed nor read as the
+		// separator before the suffix.
+		{"identifier ending in an escaped slash", base + "%2F", base + "%2F/update"},
+		{"identifier ending in an escaped suffix", base + "%2Fupdate", base + "%2Fupdate/update"},
+		{"escaped slash, suffixed", base + "%2F/update", base + "%2F/update"},
 	}
 
 	for _, tc := range tests {

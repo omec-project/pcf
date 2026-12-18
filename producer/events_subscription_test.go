@@ -92,9 +92,9 @@ func TestDeleteEventsSubscKeepsTheBaselineTriggers(t *testing.T) {
 	smfCounter(t, smPolicy)
 	appSession := appSessionOn(t, smPolicy, id)
 	appSession.Events = map[models.AfEventPcf]models.AfNotifMethod{models.AFEVENTPCF_USAGE_REPORT: ""}
-	// Triggers an AF subscription asked for on top of the baseline.
+	// A trigger an AF subscription asked for on top of the baseline.
 	smPolicy.PolicyDecision.SetPolicyCtrlReqTriggers(append(smPolicy.PolicyDecision.GetPolicyCtrlReqTriggers(),
-		models.POLICYCONTROLREQUESTTRIGGER_US_RE, models.POLICYCONTROLREQUESTTRIGGER_SUCC_RES_ALLO))
+		models.POLICYCONTROLREQUESTTRIGGER_US_RE))
 
 	if problem := DeleteEventsSubscContextProcedure(id); problem != nil {
 		t.Fatalf("unexpected problem details: %+v", problem)
@@ -106,12 +106,8 @@ func TestDeleteEventsSubscKeepsTheBaselineTriggers(t *testing.T) {
 			t.Errorf("baseline trigger %s was removed: triggers are now %v", trigger, got)
 		}
 	}
-	for _, trigger := range []models.PolicyControlRequestTrigger{
-		models.POLICYCONTROLREQUESTTRIGGER_US_RE, models.POLICYCONTROLREQUESTTRIGGER_SUCC_RES_ALLO,
-	} {
-		if slices.Contains(got, trigger) {
-			t.Errorf("trigger %s only an AF subscription asked for was kept", trigger)
-		}
+	if slices.Contains(got, models.POLICYCONTROLREQUESTTRIGGER_US_RE) {
+		t.Error("the trigger only an AF subscription asked for was kept")
 	}
 }
 

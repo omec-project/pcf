@@ -598,6 +598,8 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		// Each rule ranks after those of the media components before it: the voice before the video.
 		var lastPrecedence int32
 		nextPrecedence := func() (int32, error) {
+			// A component before can share a rule that was there already, with a precedence of its own.
+			lastPrecedence = max(lastPrecedence, highestPrecedence(smPolicy, relatedPccRuleIds))
 			precedence, err := allocatePrecedence(smPolicy, lastPrecedence)
 			if err == nil {
 				lastPrecedence = precedence
@@ -753,6 +755,9 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		if problemDetails := checkEventsSubscription(evSubsc); problemDetails != nil {
 			return nil, "", problemDetails
 		}
+		// Stored as it applies: a later modification that does not name the subscription takes the threshold
+		// from it.
+		dropUnsubscribedUsgThres(evSubsc)
 		var changed bool
 		eventSubs, changed = subscribeAfEvents(smPolicy, evSubsc.GetEvents(), slices.Collect(maps.Values(relatedPccRuleIds)))
 		updateSMpolicy = updateSMpolicy || changed
@@ -761,6 +766,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	}
 
 	// Initial provisioning of sponsored connectivity information
+	usageMonitoringID := ""
 	if ascReqData.GetAspId() != "" && ascReqData.GetSponId() != "" {
 		// SponsoredConnectivity = 2 in 29514 &  SponsoredConnectivity support = 12 in 29512
 		logger.PolicyAuthorizationLog.Infof("sponsored Connectivity Requested: AspId=%s, SponId=%s", ascReqData.GetAspId(), ascReqData.GetSponId())
@@ -789,11 +795,17 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			logger.PolicyAuthorizationLog.Errorf("failed to handle Sponsored Connectivity: %v", err)
 			return nil, "", problemDetail
 		}
+		if umData != nil && ascReqData.GetSponStatus() != models.SPONSORINGSTATUS_SPONSOR_DISABLED {
+			usageMonitoringID = umID
+		}
+	}
+	if problemDetail := refuseSponsorConflict(smPolicy, nil, slices.Collect(maps.Values(relatedPccRuleIds)),
+		sponsorOf(ascReqData)); problemDetail != nil {
+		return nil, "", problemDetail
 	}
 
 	// Nothing below refuses the creation: it is applied.
 	committed = true
-	recordChangedRules()
 
 	// Allocate App Session Id
 	appSessID := ue.AllocUeAppSessionId(pcfSelf)
@@ -806,6 +818,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		AppSessionId:      appSessID,
 		AppSessionContext: appSessCtx,
 		SmPolicyData:      smPolicy,
+		UsageMonitoringId: usageMonitoringID,
 	}
 	logger.PolicyAuthorizationLog.Infof("created/updated AppSession with ID [%s]", appSessID)
 	logger.PolicyAuthorizationLog.Debugf("appSession [%s]: %d media components, %d related PCC rules, %d PCC rules in the SM policy",
@@ -869,21 +882,17 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		// reference, so cloning its result is what makes either outcome safe to publish.
 		filteredDecision := buildRelatedSmPolicyDecision(smPolicy.PolicyDecision, relatedPccRuleIds)
 		notified := snapshotForNotification(filteredDecision)
+		installed := slices.Collect(maps.Values(relatedPccRuleIds))
+		reportedRuleIds := allocationWatchedElsewhere(&data, installed)
 		if _, subscribed := eventSubs[models.AFEVENTPCF_SUCCESSFUL_RESOURCES_ALLOCATION]; subscribed {
-			requestAllocationReports(notified, slices.Collect(maps.Values(relatedPccRuleIds)))
+			reportedRuleIds = installed
 		}
-		smPolicyID := fmt.Sprintf("%s-%d", ue.Supi, smPolicy.PolicyContext.GetPduSessionId())
-		notification := models.NewSmPolicyNotification()
-		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
-		if notified != nil {
-			notification.SetSmPolicyDecision(*notified)
-		}
+		notifySmf := queueSmfNotification(smPolicy, notified, recordChangedRules(notified, reportedRuleIds))
 		logger.PolicyAuthorizationLog.Debugf("notifying the SM policy of PDU session[%d]: %d PCC rules, %d QoS decisions",
 			smPolicy.PolicyContext.GetPduSessionId(), len(notified.GetPccRules()), len(notified.GetQosDecs()))
-		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
 		unlockPolicy()
 
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
+		notifySmf()
 	}
 	return response, locationHeader, nil
 }
@@ -1196,8 +1205,13 @@ func DeleteAppSessionContextProcedure(appSessID string,
 	removed := models.NewSmPolicyDecisionWithDefaults()
 	recordChangedRules := smPolicy.TrackPccRuleChanges()
 	held := appSession.RelatedPccRuleIds
+	monitored := monitorsUsage(appSession, slices.Collect(maps.Values(held)))
 	appSession.RelatedPccRuleIds = nil
 	appSession.PccRuleIdMapToCompId = nil
+	if monitored {
+		// The rules that stay for other sessions are not monitored for this one any more.
+		stopUsageMonitoring(appSession, slices.Collect(maps.Values(held)), removed)
+	}
 	for _, pccRuleID := range held {
 		if _, done := removed.GetPccRules()[pccRuleID]; done {
 			continue
@@ -1216,8 +1230,6 @@ func DeleteAppSessionContextProcedure(appSessID string,
 		}
 	}
 
-	recordChangedRules()
-
 	smPolicy.RemoveAppSession(appSessID)
 
 	logger.PolicyAuthorizationLog.Infof("app session Id[%s] Del", appSessID)
@@ -1227,20 +1239,15 @@ func DeleteAppSessionContextProcedure(appSessID string,
 	smPolicy.ArrangeExistEventSubscription()
 
 	// Notify SMF About Pcc Rule moval
-	smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.GetPduSessionId())
 	// A snapshot, not the stored decision. What goes out is marshalled after the lock is released,
 	// and sending the stored pointer would be marshalling containers another goroutine may be
 	// writing. Cloned here rather than through SnapshotPolicyDecision because the lock is held.
 	notified := snapshotForNotification(smPolicy.PolicyDecision)
 	withRemovals(notified, removed)
-	notification := models.NewSmPolicyNotification()
-	notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
-	notification.SetSmPolicyDecision(*notified)
-	notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+	notifySmf := queueSmfNotification(smPolicy, notified, recordChangedRules(notified, nil))
 	unlockPolicy()
 
-	notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
-	logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+	notifySmf()
 	return nil
 }
 
@@ -1368,12 +1375,7 @@ func ModAppSessionContextProcedure(appSessID string,
 	if ascUpdateData.HasMedComponents() {
 		// After every rule the session has before any is removed: where a component the patch adds goes, so that
 		// it cannot take the precedence of a rule the patch replaces and reinstalls after it.
-		var lastPrecedence int32
-		for _, pccRuleID := range appSession.RelatedPccRuleIds {
-			if smPolicy.IsDynamicPccRule(pccRuleID) {
-				lastPrecedence = max(lastPrecedence, smPolicy.PolicyDecision.GetPccRules()[pccRuleID].GetPrecedence())
-			}
-		}
+		lastPrecedence := highestPrecedence(smPolicy, appSession.RelatedPccRuleIds)
 		updatedMedComps := ascUpdateData.GetMedComponents()
 		updatedCompNs := medCompKeysInOrder(updatedMedComps, func(c *models.MediaComponentRm) int32 {
 			if c == nil { // null in the patch: the component is only removed
@@ -1384,10 +1386,12 @@ func ModAppSessionContextProcedure(appSessID string,
 		if ascUpdateData.GetSipForkInd() == models.SIPFORKINGINDICATION_SEVERAL_DIALOGUES {
 			// One of several forked answers leaves this media out, and another can still have it: it "shall remain
 			// as authorized and the PCF shall not take any action on that media component(s)" (TS 29.514, Annex
-			// B.3.1). The answer that is accepted comes without the indication, and removes what it has to.
+			// B.3.1). The answer that is accepted comes without the indication, and removes what it has to. Media
+			// is left out either as REMOVED or as null in the merge patch, and neither is acted on.
 			updatedCompNs = slices.DeleteFunc(updatedCompNs, func(compN string) bool {
 				_, stored := ascReqData.GetMedComponents()[compN]
-				return stored && updatedMedComps[compN].GetFStatus() == models.FLOWSTATUS_REMOVED
+				medCompRm := updatedMedComps[compN]
+				return stored && (medCompRm == nil || medCompRm.GetFStatus() == models.FLOWSTATUS_REMOVED)
 			})
 		}
 		// What each component becomes: the patch merged into the component the session has (TS 29.514, clause
@@ -1460,6 +1464,8 @@ func ModAppSessionContextProcedure(appSessID string,
 					return p, nil
 				}
 			}
+			// After the rules the components before share with another session, too.
+			lastPrecedence = max(lastPrecedence, highestPrecedence(smPolicy, relatedPccRuleIds))
 			precedence, err := allocatePrecedence(smPolicy, lastPrecedence)
 			if err == nil {
 				lastPrecedence = precedence
@@ -1599,6 +1605,8 @@ func ModAppSessionContextProcedure(appSessID string,
 
 	// The rules this modification installed or gave the session a share of, before those it left alone.
 	reportedRuleIds := slices.Collect(maps.Values(relatedPccRuleIds))
+	installedRuleIds := slices.Clone(reportedRuleIds)
+	hasNewRules := len(relatedPccRuleIds) > 0
 	// Merge Original PccRuleId and new
 	maps.Copy(relatedPccRuleIds, appSession.RelatedPccRuleIds)
 
@@ -1612,7 +1620,7 @@ func ModAppSessionContextProcedure(appSessID string,
 	eventSubs, eventsChanged := subscribeAfEvents(smPolicy, evSubsc.GetEvents(), slices.Collect(maps.Values(relatedPccRuleIds)))
 	updateSMpolicy = updateSMpolicy || eventsChanged
 	if _, subscribed := eventSubs[models.AFEVENTPCF_SUCCESSFUL_RESOURCES_ALLOCATION]; !subscribed {
-		reportedRuleIds = nil
+		reportedRuleIds = allocationWatchedElsewhere(appSession, reportedRuleIds)
 	} else if _, before := appSession.Events[models.AFEVENTPCF_SUCCESSFUL_RESOURCES_ALLOCATION]; !before {
 		// Nothing was asked yet about the rules the session already had.
 		reportedRuleIds = slices.Collect(maps.Values(relatedPccRuleIds))
@@ -1621,13 +1629,11 @@ func ModAppSessionContextProcedure(appSessID string,
 	_, hadUsageReport := appSession.Events[models.AFEVENTPCF_USAGE_REPORT]
 	storedEvSubsc, _ := ascReqData.GetEvSubscOk()
 	usgThres, _ := evSubsc.GetUsgThresOk()
-	if _, hadThreshold := storedEvSubsc.GetUsgThresOk(); hadThreshold && usgThres == nil {
+	storedUsgThres, hadThreshold := storedEvSubsc.GetUsgThresOk()
+	if usgThres == nil && (hadThreshold || monitorsUsage(appSession, slices.Collect(maps.Values(relatedPccRuleIds)))) {
 		// The threshold is null, or its event is gone: the usage is not monitored any more (TS 29.514, clause
 		// 4.2.3.2, NOTE 2 and NOTE 3).
-		ownRuleIDs := slices.DeleteFunc(slices.Collect(maps.Values(relatedPccRuleIds)), func(pccRuleID string) bool {
-			return heldByAnotherSession(appSession, pccRuleID)
-		})
-		if smPolicy.StopUsageMonitoring(ownRuleIDs, removed) {
+		if stopUsageMonitoring(appSession, slices.Collect(maps.Values(relatedPccRuleIds)), removed) {
 			updateSMpolicy = true
 		}
 	}
@@ -1635,29 +1641,45 @@ func ModAppSessionContextProcedure(appSessID string,
 	appSession.Events = eventSubs
 	appSession.EventUri = evSubsc.GetNotifUri()
 
-	// Moification provisioning of sponsored connectivity information
-	if ascUpdateData.GetAspId() != "" && ascUpdateData.GetSponId() != "" {
-		umID := util.GetUmId(ascUpdateData.GetAspId(), ascUpdateData.GetSponId())
-		var umData *models.UsageMonitoringData
+	// Modification provisioning of sponsored connectivity information. What the patch does not name stays as it is
+	// (TS 29.514, clause 4.2.3.2): the sponsor then applies to the rules installed above and to a new threshold.
+	sponsorBefore := sponsorOf(ascReqData)
+	sponsorNamed := ascUpdateData.HasAspId() || ascUpdateData.HasSponId() || ascUpdateData.HasSponStatus()
+	if aspID := ascUpdateData.GetAspId(); aspID != "" {
+		ascReqData.SetAspId(aspID)
+	}
+	if sponID := ascUpdateData.GetSponId(); sponID != "" {
+		ascReqData.SetSponId(sponID)
+	}
+	if ascUpdateData.HasSponStatus() {
+		ascReqData.SetSponStatus(ascUpdateData.GetSponStatus())
+	}
+	if sponsorNamed || (isSponsored(ascReqData) && (hasNewRules || !reflect.DeepEqual(usgThres, storedUsgThres) ||
+		usgThres != nil && !thresholdInForce(appSession, slices.Collect(maps.Values(relatedPccRuleIds)), *usgThres))) {
 		// A subscription that stays without its threshold is active, with nothing to monitor; a new one needs it.
-		if usgThres != nil || !hadUsageReport {
-			tempUmData, err := extractUmData(umID, eventSubs, usgThres)
-			if err != nil {
-				problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-				return problemDetail, nil
-			}
-			umData = tempUmData
+		if _, subscribed := eventSubs[models.AFEVENTPCF_USAGE_REPORT]; subscribed && usgThres == nil &&
+			sponsorNamed && isSponsored(ascReqData) && !hadUsageReport {
+			problemDetail := util.GetProblemDetail("UsageThreshold is nil in USAGE REPORT Subscription", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+			return problemDetail, nil
 		}
-		if err := handleSponsoredConnectivityInformation(smPolicy, relatedPccRuleIds, ascUpdateData.GetAspId(),
-			ascUpdateData.GetSponId(), ascUpdateData.GetSponStatus(), umData, &updateSMpolicy); err != nil {
+		if err := sponsorRules(appSession, relatedPccRuleIds, usgThres, removed, &updateSMpolicy); err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 			return problemDetail, nil
 		}
 	}
 
+	// The rules the modification installs or shares take the session's sponsor, and all its rules do when the
+	// sponsor changes.
+	sponsoredRules := installedRuleIds
+	if sponsorOf(ascReqData) != sponsorBefore {
+		sponsoredRules = slices.Collect(maps.Values(relatedPccRuleIds))
+	}
+	if problemDetail := refuseSponsorConflict(smPolicy, appSession, sponsoredRules, sponsorOf(ascReqData)); problemDetail != nil {
+		return problemDetail, nil
+	}
+
 	// Nothing below refuses the modification: it is applied.
 	committed = true
-	recordChangedRules()
 
 	if len(relatedPccRuleIds) > 0 {
 		appSession.RelatedPccRuleIds = relatedPccRuleIds
@@ -1704,20 +1726,14 @@ func ModAppSessionContextProcedure(appSessID string,
 
 	// Send Notification to SMF
 	if updateSMpolicy {
-		smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.GetPduSessionId())
 		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
 		// released. Cloned directly because the lock is held here.
 		notified := snapshotForNotification(smPolicy.PolicyDecision)
 		withRemovals(notified, removed)
-		requestAllocationReports(notified, reportedRuleIds)
-		notification := models.NewSmPolicyNotification()
-		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
-		notification.SetSmPolicyDecision(*notified)
-		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+		notifySmf := queueSmfNotification(smPolicy, notified, recordChangedRules(notified, reportedRuleIds))
 		unlockPolicy()
 
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
-		logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+		notifySmf()
 	}
 	return nil, response
 }
@@ -1762,6 +1778,13 @@ func DeleteEventsSubscContextProcedure(appSessID string) *models.ProblemDetails 
 	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
 	defer unlockPolicy()
 
+	recordChangedRules := smPolicy.TrackPccRuleChanges()
+	removed := models.NewSmPolicyDecisionWithDefaults()
+	changed := false
+	if monitorsUsage(appSession, slices.Collect(maps.Values(appSession.RelatedPccRuleIds))) {
+		// The usage is monitored for the subscription that ends.
+		changed = stopUsageMonitoring(appSession, slices.Collect(maps.Values(appSession.RelatedPccRuleIds)), removed)
+	}
 	appSession.Events = nil
 	appSession.EventUri = ""
 	appSession.AppSessionContext.EvsNotif = nil
@@ -1772,19 +1795,15 @@ func DeleteEventsSubscContextProcedure(appSessID string) *models.ProblemDetails 
 	logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Del Events Subsc success", appSessID)
 
 	// Send Notification to SMF
-	if changed := smPolicy.ArrangeExistEventSubscription(); changed {
-		smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.GetPduSessionId())
+	if smPolicy.ArrangeExistEventSubscription() || changed {
 		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
 		// released. Cloned directly because the lock is held here.
 		notified := snapshotForNotification(smPolicy.PolicyDecision)
-		notification := models.NewSmPolicyNotification()
-		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
-		notification.SetSmPolicyDecision(*notified)
-		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+		withRemovals(notified, removed)
+		notifySmf := queueSmfNotification(smPolicy, notified, recordChangedRules(notified, nil))
 		unlockPolicy()
 
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
-		logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+		notifySmf()
 	}
 	return nil
 }
@@ -1874,11 +1893,20 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
 	defer unlockPolicy()
 
+	ascReqData, _ := appSession.AppSessionContext.GetAscReqDataOk()
+	// Stored as it applies: a later modification that does not name the subscription takes the threshold from it.
+	dropUnsubscribedUsgThres(&eventsSubscReqData)
+	usgThres, _ := eventsSubscReqData.GetUsgThresOk()
+	// UMC support = 5 in 29512. Checked before the first change, for nothing here is put back.
+	if usgThres != nil && isSponsored(ascReqData) && !util.CheckSuppFeat(smPolicy.PolicyDecision.GetSuppFeat(), 5) {
+		problemDetail := util.GetProblemDetail("usage monitor control is not supported in SMF", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+		return nil, "", int(problemDetail.GetStatus()), problemDetail
+	}
+
 	created := appSession.Events == nil
 	relatedRuleIds := slices.Collect(maps.Values(appSession.RelatedPccRuleIds))
 	recordChangedRules := smPolicy.TrackPccRuleChanges()
 	eventSubs, updataSmPolicy := subscribeAfEvents(smPolicy, eventsSubscReqData.GetEvents(), relatedRuleIds)
-	recordChangedRules()
 	// The allocation of the session's rules is asked about when it is first subscribed to.
 	var reportedRuleIds []string
 	if _, subscribed := eventSubs[models.AFEVENTPCF_SUCCESSFUL_RESOURCES_ALLOCATION]; subscribed {
@@ -1887,9 +1915,26 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 			updataSmPolicy = true
 		}
 	}
+	// The usage is monitored for the threshold of the subscription, and not at all without one (TS 29.514, clause
+	// 4.2.6.4).
+	removed := models.NewSmPolicyDecisionWithDefaults()
+	storedEvSubsc, _ := ascReqData.GetEvSubscOk()
+	storedUsgThres, _ := storedEvSubsc.GetUsgThresOk()
+	switch {
+	case usgThres == nil && monitorsUsage(appSession, relatedRuleIds):
+		if stopUsageMonitoring(appSession, relatedRuleIds, removed) {
+			updataSmPolicy = true
+		}
+	case usgThres != nil && isSponsored(ascReqData) &&
+		(appSession.UsageMonitoringId == "" || !reflect.DeepEqual(usgThres, storedUsgThres) ||
+			!thresholdInForce(appSession, relatedRuleIds, *usgThres)):
+		if err := sponsorRules(appSession, appSession.RelatedPccRuleIds, usgThres, removed, &updataSmPolicy); err != nil {
+			problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+			return nil, "", int(problemDetail.GetStatus()), problemDetail
+		}
+	}
 	appSessCtx := appSession.AppSessionContext
 	// update Context
-	ascReqData, _ := appSessCtx.GetAscReqDataOk()
 	if !ascReqData.HasEvSubsc() {
 		ascReqData.SetEvSubsc(models.EventsSubscReqData{})
 	}
@@ -1950,19 +1995,14 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 
 	// Send Notification to SMF
 	if updataSmPolicy || changed {
-		smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.GetPduSessionId())
 		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
 		// released. Cloned directly because the lock is held here.
 		notified := snapshotForNotification(smPolicy.PolicyDecision)
-		requestAllocationReports(notified, reportedRuleIds)
-		notification := models.NewSmPolicyNotification()
-		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
-		notification.SetSmPolicyDecision(*notified)
-		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+		withRemovals(notified, removed)
+		notifySmf := queueSmfNotification(smPolicy, notified, recordChangedRules(notified, reportedRuleIds))
 		unlockPolicy()
 
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
-		logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+		notifySmf()
 	}
 	if created {
 		locationHeader := eventsSubscriptionUri(appSessID)
@@ -2044,6 +2084,9 @@ func bdtPolicyIndication(pcfSelf *pcfContext.PCFContext, reqSuppFeat, bdtRefID s
 
 // provisioning of sponsored connectivity information
 //
+// The charging data of the PCC rules is changed for them only: an entry another rule refers to as well is copied
+// first (chargingDataToChange).
+//
 // Called only from postAppSessCtxProcedure and ModAppSessionContextProcedure, both of which
 // hold PolicyMu across the call. This writes the session's stored decision and must not take
 // the lock itself: sync.RWMutex is not reentrant, so acquiring it here would wedge the
@@ -2052,48 +2095,66 @@ func handleSponsoredConnectivityInformation(smPolicy *pcfContext.UeSmPolicyData,
 	aspID, sponID string, sponStatus models.SponsoringStatus, umData *models.UsageMonitoringData,
 	updateSMpolicy *bool,
 ) error {
+	decision := smPolicy.PolicyDecision
+	// Sorted, for the identifiers of new charging data not to depend on the order of a map.
+	ruleIDs := slices.Compact(slices.Sorted(maps.Values(relatedPccRuleIds)))
+	nextChgID := func() string {
+		chgID := util.GetChgId(smPolicy.ChargingIdGenarator)
+		smPolicy.ChargingIdGenarator++
+		return chgID
+	}
+	copies := make(map[string]*models.ChargingData)
+	toChange := func(chgID string) *models.ChargingData {
+		if data, copied := copies[chgID]; copied {
+			return data
+		}
+		data := chargingDataToChange(decision, chgID, ruleIDs, nextChgID)
+		copies[chgID] = data
+		return data
+	}
 	if sponStatus == models.SPONSORINGSTATUS_SPONSOR_DISABLED {
 		logger.PolicyAuthorizationLog.Debugln("sponsored connectivity is disabled by AF")
-		umID := util.GetUmId(aspID, sponID)
-		for _, pccRuleID := range relatedPccRuleIds {
-			pccRule := smPolicy.PolicyDecision.GetPccRules()[pccRuleID]
-			for _, chgID := range pccRule.GetRefChgData() {
-				// disables sponsoring a service
-				chgData := smPolicy.PolicyDecision.GetChgDecs()[chgID]
-				if chgData.GetAppSvcProvId() == aspID && chgData.GetSponsorId() == sponID {
-					chgData.SetSponsorId("")
-					chgData.SetAppSvcProvId("")
-					chgData.SetReportingLevel(models.REPORTINGLEVEL_SER_ID_LEVEL)
-					smPolicy.PolicyDecision.GetChgDecs()[chgID] = chgData
-					*updateSMpolicy = true
+		// Whatever sponsor the rules have: a patch can name another sponsor as it disables sponsoring, and the
+		// rules still have the one before it. Those they share with another session have that session's
+		// sponsor, which refuseSponsorConflict keeps.
+		for _, pccRuleID := range ruleIDs {
+			pccRule := decision.GetPccRules()[pccRuleID]
+			refs := slices.Clone(pccRule.GetRefChgData())
+			for n, chgID := range refs {
+				if decision.GetChgDecs()[chgID].GetSponsorId() == "" {
+					continue
 				}
+				// disables sponsoring a service
+				chgData := toChange(chgID)
+				chgData.SetSponsorId("")
+				chgData.SetAppSvcProvId("")
+				chgData.SetReportingLevel(models.REPORTINGLEVEL_SER_ID_LEVEL)
+				decision.GetChgDecs()[chgData.GetChgId()] = chgData
+				refs[n] = chgData.GetChgId()
+				*updateSMpolicy = true
 			}
-			if pccRule.HasRefUmData() {
-				pccRule.SetRefUmData(nil)
-				smPolicy.PolicyDecision.GetPccRules()[pccRuleID] = pccRule
-			}
-			// disable the usage monitoring
-			// TODO: As a result, PCF gets the accumulated usage of the sponsored data connectivity
-			delete(smPolicy.PolicyDecision.GetUmDecs(), umID)
+			pccRule.SetRefChgData(refs)
 		}
 	} else {
 		if umData != nil {
-			supp := util.CheckSuppFeat(smPolicy.PolicyDecision.GetSuppFeat(), 5) // UMC support = 5 in 29512
+			supp := util.CheckSuppFeat(decision.GetSuppFeat(), 5) // UMC support = 5 in 29512
 			if !supp {
 				err := fmt.Errorf("usage monitor control is not supported in SMF")
 				return err
 			}
 		}
-		chgIDUsed := false
-		chgID := util.GetChgId(smPolicy.ChargingIdGenarator)
-		for _, pccRuleID := range relatedPccRuleIds {
-			pccRule := smPolicy.PolicyDecision.GetPccRules()[pccRuleID]
-			chgData := models.NewChargingData(chgID)
+		newChgID := ""
+		for _, pccRuleID := range ruleIDs {
+			pccRule := decision.GetPccRules()[pccRuleID]
+			var chgData *models.ChargingData
 			if pccRule.HasRefChgData() {
-				chgID := pccRule.GetRefChgData()[0]
-				chgData = smPolicy.PolicyDecision.GetChgDecs()[chgID]
-			} else {
-				chgIDUsed = true
+				chgData = toChange(pccRule.GetRefChgData()[0])
+			}
+			if chgData == nil {
+				if newChgID == "" {
+					newChgID = nextChgID()
+				}
+				chgData = models.NewChargingData(newChgID)
 			}
 			// TODO: PCF, based on operator policies, shall check whether it is required to
 			// validate the sponsored connectivity data.
@@ -2107,15 +2168,32 @@ func handleSponsoredConnectivityInformation(smPolicy *pcfContext.UeSmPolicyData,
 			if umData != nil {
 				pccRule.SetRefUmData([]string{umData.GetUmId()})
 			}
-			util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, nil, nil, chgData, umData)
+			util.SetPccRuleRelatedData(decision, pccRule, nil, nil, chgData, umData)
 			*updateSMpolicy = true
-		}
-		if chgIDUsed {
-			smPolicy.ChargingIdGenarator++
 		}
 		// TODO: handling UE is roaming in VPLMN case
 	}
 	return nil
+}
+
+// chargingDataToChange is the charging data called chgID, for a change to the PCC rules ruleIDs: the entry itself,
+// or a copy of it under an identifier from newID when a rule outside them refers to it as well. The rules an
+// application session installs at once share their charging data, and a rule it lets go of can stay with another
+// session: changed in place, the charging data would change that session's sponsor as well. It is nil when the
+// decision has no such entry.
+func chargingDataToChange(decision *models.SmPolicyDecision, chgID string, ruleIDs []string, newID func() string) *models.ChargingData {
+	data := decision.GetChgDecs()[chgID]
+	if data == nil {
+		return nil
+	}
+	for id, rule := range decision.GetPccRules() {
+		if !slices.Contains(ruleIDs, id) && slices.Contains(rule.GetRefChgData(), chgID) {
+			copied := *data
+			copied.SetChgId(newID())
+			return &copied
+		}
+	}
+	return data
 }
 
 // maxRulePrecedence is the highest precedence value of a PCC rule. Those from minReflectiveQosPrecedence to
@@ -2152,6 +2230,19 @@ func allocatePrecedence(smPolicy *pcfContext.UeSmPolicyData, after int32) (int32
 		}
 	}
 	return 0, fmt.Errorf("no precedence left for a PCC rule before those of the slice policy, which start at %d", end)
+}
+
+// highestPrecedence is the highest precedence value of the PCC rules of ruleIDs, media by media, that the PCF made
+// itself, 0 if there is none. The slice policy's do not count: those of the media come before them. The caller
+// holds PolicyMu.
+func highestPrecedence(smPolicy *pcfContext.UeSmPolicyData, ruleIDs map[string]string) int32 {
+	var highest int32
+	for _, pccRuleID := range ruleIDs {
+		if smPolicy.IsDynamicPccRule(pccRuleID) {
+			highest = max(highest, smPolicy.PolicyDecision.GetPccRules()[pccRuleID].GetPrecedence())
+		}
+	}
+	return highest
 }
 
 // precedenceInUse tells whether one of pccRules has precedence p.
@@ -2289,7 +2380,7 @@ func swapFlowEnds(flow string) (string, bool) {
 		return "", false
 	}
 	to := slices.Index(fields, "to")
-	if to < 0 {
+	if to < 3 { // not there, or before the source
 		return "", false
 	}
 	source, destination := fields[2:to], fields[to+1:]
@@ -2713,6 +2804,7 @@ func snapshotAppSessionForRollback(appSession *pcfContext.AppSessionData) (resto
 	byRule := maps.Clone(appSession.PccRuleIdMapToCompId)
 	events := maps.Clone(appSession.Events)
 	eventURI := appSession.EventUri
+	usageMonitoringID := appSession.UsageMonitoringId
 	evsNotif, _ := appSessCtx.GetEvsNotifOk()
 	reqData, _ := appSessCtx.GetAscReqDataOk()
 	restoreReqData := snapshotModifiedReqData(reqData)
@@ -2722,6 +2814,7 @@ func snapshotAppSessionForRollback(appSession *pcfContext.AppSessionData) (resto
 		appSession.PccRuleIdMapToCompId = maps.Clone(byRule)
 		appSession.Events = maps.Clone(events)
 		appSession.EventUri = eventURI
+		appSession.UsageMonitoringId = usageMonitoringID
 		appSessCtx.EvsNotif = evsNotif
 		restoreReqData()
 	}
@@ -2729,15 +2822,19 @@ func snapshotAppSessionForRollback(appSession *pcfContext.AppSessionData) (resto
 
 // snapshotModifiedReqData returns a function that puts back the fields of reqData that a modification of the
 // application session writes, and no other: the media components, which it deletes and adds, the traffic
-// routing requirements, which it replaces, and the event subscription, whose fields it sets. They are put back
-// into the struct the session holds, which is what its other readers have.
+// routing requirements and the sponsor, which it replaces, and the event subscription, whose fields it sets.
+// They are put back into the struct the session holds, which is what its other readers have.
 func snapshotModifiedReqData(reqData *models.AppSessionContextReqData) (restore func()) {
 	if reqData == nil {
 		return func() {}
 	}
 	hadMedComps := reqData.HasMedComponents()
 	medComps := maps.Clone(reqData.GetMedComponents())
-	afRoutReq, _ := reqData.GetAfRoutReqOk() // replaced, never written through, so the pointer keeps the old value
+	// Replaced, never written through, so the pointers keep the old values.
+	afRoutReq, _ := reqData.GetAfRoutReqOk()
+	aspID, _ := reqData.GetAspIdOk()
+	sponID, _ := reqData.GetSponIdOk()
+	sponStatus, _ := reqData.GetSponStatusOk()
 	var evSubsc *models.EventsSubscReqData
 	if reqData.HasEvSubsc() {
 		copied := reqData.GetEvSubsc()
@@ -2750,6 +2847,7 @@ func snapshotModifiedReqData(reqData *models.AppSessionContextReqData) (restore 
 			reqData.MedComponents = nil
 		}
 		reqData.AfRoutReq = afRoutReq
+		reqData.AspId, reqData.SponId, reqData.SponStatus = aspID, sponID, sponStatus
 		if evSubsc != nil {
 			reqData.SetEvSubsc(*evSubsc)
 		} else {
@@ -2767,7 +2865,8 @@ func snapshotModifiedReqData(reqData *models.AppSessionContextReqData) (restore 
 // component kept with an empty map of sub components was installed as a whole, for its application, and
 // going by its sub components would leave that rule installed. Sub components that share a rule remove it
 // once, and a rule that another component or application session holds as well (see ruleHeldElsewhere) is
-// only let go of: it stays installed for them.
+// only let go of: it stays installed for them, without the usage monitoring of this session unless another
+// component of it holds the rule.
 //
 // It tells whether it changed a rule -- removed it, or let go of one that stays, whose QoS then becomes what
 // the others need -- of which the SMF is then to be told.
@@ -2794,6 +2893,20 @@ func removeMediaComp(appSession *pcfContext.AppSessionData, compN string,
 		}
 	}
 	slices.Sort(released)
+	// The rules that stay for others are not monitored for this session any more: it no longer holds them, and
+	// its later end of the monitoring goes by the rules it does (see stopUsageMonitoring).
+	if monitorsUsage(appSession, released) {
+		var letGo []string
+		for _, pccRuleID := range released {
+			if heldByAnotherSession(appSession, pccRuleID) &&
+				!slices.Contains(slices.Collect(maps.Values(appSession.RelatedPccRuleIds)), pccRuleID) {
+				letGo = append(letGo, pccRuleID)
+			}
+		}
+		if smPolicy.StopUsageMonitoring(letGo, usageNeededElsewhere(appSession), removed) {
+			changedRules = true
+		}
+	}
 	for _, pccRuleID := range released {
 		if ruleHeldElsewhere(appSession, pccRuleID) {
 			// It stays for the others, with the rates they need rather than the ones this component did.
@@ -3077,6 +3190,168 @@ func ruleHeldElsewhere(appSession *pcfContext.AppSessionData, pccRuleID string) 
 // heldByAnotherSession tells whether another application session of the SM policy has media or traffic routing
 // on the PCC rule. The caller holds PolicyMu.
 func heldByAnotherSession(appSession *pcfContext.AppSessionData, pccRuleID string) bool {
+	return anotherHolder(appSession, pccRuleID, func(*pcfContext.AppSessionData) bool { return true })
+}
+
+// stopUsageMonitoring ends the usage monitoring of appSession on the PCC rules, recording in removed what goes
+// with it. A rule another application session holds as well keeps the usage monitoring data that session asked
+// for, and no other. It tells whether it changed a rule. The caller holds PolicyMu.
+func stopUsageMonitoring(appSession *pcfContext.AppSessionData, pccRuleIDs []string, removed *models.SmPolicyDecision) bool {
+	appSession.UsageMonitoringId = ""
+	return appSession.SmPolicyData.StopUsageMonitoring(pccRuleIDs, usageNeededElsewhere(appSession), removed)
+}
+
+// usageNeededElsewhere tells, for a PCC rule and the usage monitoring data it refers to, whether an application
+// session other than appSession holds the rule and monitors its usage for that data. The caller holds PolicyMu.
+func usageNeededElsewhere(appSession *pcfContext.AppSessionData) func(pccRuleID, umID string) bool {
+	return func(pccRuleID, umID string) bool {
+		return anotherHolder(appSession, pccRuleID, func(other *pcfContext.AppSessionData) bool {
+			return other.UsageMonitoringId == umID
+		})
+	}
+}
+
+// monitorsUsage tells whether the usage of appSession can be monitored on its PCC rules pccRuleIDs: it has a usage
+// monitoring identifier, or one of them still refers to the usage monitoring data of its sponsor. stopUsageMonitoring
+// clears the identifier before the SMF has accepted the change, and a refusal of it puts the data back on the rules
+// (see RefusePccRules): the monitoring is then still to be stopped. The caller holds PolicyMu.
+func monitorsUsage(appSession *pcfContext.AppSessionData, pccRuleIDs []string) bool {
+	if appSession.UsageMonitoringId != "" {
+		return true
+	}
+	ascReqData, _ := appSession.AppSessionContext.GetAscReqDataOk()
+	if ascReqData.GetAspId() == "" || ascReqData.GetSponId() == "" {
+		return false
+	}
+	umID := util.GetUmId(ascReqData.GetAspId(), ascReqData.GetSponId())
+	rules := appSession.SmPolicyData.PolicyDecision.GetPccRules()
+	return slices.ContainsFunc(pccRuleIDs, func(id string) bool { return slices.Contains(rules[id].GetRefUmData(), umID) })
+}
+
+// thresholdInForce tells whether the decision monitors the usage of appSession's sponsor up to usgThres on each of
+// its PCC rules pccRuleIDs. The stored subscription has the threshold last asked for, and the SMF's refusal of it
+// puts back what the SMF has (see RefusePccRules): the same threshold asked for again is then a change to make.
+// The caller holds PolicyMu.
+func thresholdInForce(appSession *pcfContext.AppSessionData, pccRuleIDs []string, usgThres models.UsageThreshold) bool {
+	ascReqData, _ := appSession.AppSessionContext.GetAscReqDataOk()
+	if ascReqData.GetAspId() == "" || ascReqData.GetSponId() == "" {
+		return false
+	}
+	umID := util.GetUmId(ascReqData.GetAspId(), ascReqData.GetSponId())
+	decision := appSession.SmPolicyData.PolicyDecision
+	if um := decision.GetUmDecs()[umID]; um == nil || !reflect.DeepEqual(*um, util.CreateUmData(umID, usgThres)) {
+		return false
+	}
+	rules := decision.GetPccRules()
+	return !slices.ContainsFunc(pccRuleIDs, func(id string) bool { return !slices.Contains(rules[id].GetRefUmData(), umID) })
+}
+
+// isSponsored tells whether the connectivity of an application session is sponsored, and not disabled.
+func isSponsored(ascReqData *models.AppSessionContextReqData) bool {
+	return ascReqData.GetAspId() != "" && ascReqData.GetSponId() != "" &&
+		ascReqData.GetSponStatus() != models.SPONSORINGSTATUS_SPONSOR_DISABLED
+}
+
+// sponsor is the sponsor of an application session's connectivity: the application service provider and the
+// sponsor, or neither when the connectivity is not sponsored or its sponsoring is disabled.
+type sponsor struct {
+	aspID, sponID string
+}
+
+// sponsorOf is the sponsor the request makes the session's connectivity have.
+func sponsorOf(ascReqData *models.AppSessionContextReqData) sponsor {
+	if !isSponsored(ascReqData) {
+		return sponsor{}
+	}
+	return sponsor{aspID: ascReqData.GetAspId(), sponID: ascReqData.GetSponId()}
+}
+
+// refuseSponsorConflict refuses a request that gives the PCC rules pccRuleIDs the sponsor s while an application
+// session of the SM policy other than self holds one of them with another sponsor, or with none. A PCC rule refers
+// to one charging data and one usage monitoring data (TS 29.512, clause 4.2.6.2.1), so the sessions that share a
+// rule share its sponsor: applied, the request would charge the other session's media to s, or stop the
+// monitoring of its usage. Nor can the rule be split, for identical flows in two rules match only the one with the
+// higher precedence. The PCF refuses sponsored connectivity it does not authorize (TS 29.514, clause 4.2.3.5), and
+// the caller puts back what the request changed. self is nil for a session being created. The caller holds
+// PolicyMu.
+func refuseSponsorConflict(smPolicy *pcfContext.UeSmPolicyData, self *pcfContext.AppSessionData, pccRuleIDs []string,
+	s sponsor,
+) *models.ProblemDetails {
+	for _, appSessionID := range smPolicy.AppSessionIds() {
+		val, ok := pcfContext.PCF_Self().AppSessionPool.Load(appSessionID)
+		if !ok {
+			continue
+		}
+		other, ok := val.(*pcfContext.AppSessionData)
+		if !ok || other == self {
+			continue
+		}
+		ascReqData, _ := other.AppSessionContext.GetAscReqDataOk()
+		if sponsorOf(ascReqData) == s {
+			continue
+		}
+		held := slices.Collect(maps.Values(other.RelatedPccRuleIds))
+		for _, pccRuleID := range slices.Sorted(slices.Values(pccRuleIDs)) {
+			if slices.Contains(held, pccRuleID) {
+				return util.GetProblemDetail(fmt.Sprintf("PCC rule %s is shared with application session %s, which has another sponsor",
+					pccRuleID, appSessionID), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+			}
+		}
+	}
+	return nil
+}
+
+// sponsorRules applies the sponsor the application session has to the PCC rules, by component, with their usage
+// monitored for usgThres, if any. It ends the monitoring for a sponsor that is disabled or that the session does not
+// have any more, recording in removed what goes with it. The caller holds PolicyMu.
+func sponsorRules(appSession *pcfContext.AppSessionData, pccRuleIDs map[string]string, usgThres *models.UsageThreshold,
+	removed *models.SmPolicyDecision, updateSMpolicy *bool,
+) error {
+	ascReqData, _ := appSession.AppSessionContext.GetAscReqDataOk()
+	aspID, sponID := ascReqData.GetAspId(), ascReqData.GetSponId()
+	if aspID == "" || sponID == "" {
+		return nil
+	}
+	umID := util.GetUmId(aspID, sponID)
+	var umData *models.UsageMonitoringData
+	if usgThres != nil {
+		umData = new(util.CreateUmData(umID, *usgThres))
+	}
+	if monitorsUsage(appSession, slices.Collect(maps.Values(pccRuleIDs))) &&
+		(appSession.UsageMonitoringId != umID || !isSponsored(ascReqData)) {
+		// TODO: As a result, PCF gets the accumulated usage of the sponsored data connectivity
+		if stopUsageMonitoring(appSession, slices.Collect(maps.Values(pccRuleIDs)), removed) {
+			*updateSMpolicy = true
+		}
+	}
+	if err := handleSponsoredConnectivityInformation(appSession.SmPolicyData, pccRuleIDs, aspID, sponID,
+		ascReqData.GetSponStatus(), umData, updateSMpolicy); err != nil {
+		return err
+	}
+	if umData != nil && isSponsored(ascReqData) {
+		appSession.UsageMonitoringId = umID
+	}
+	return nil
+}
+
+// allocationWatchedElsewhere are the PCC rules of pccRuleIDs that another application session of the SM policy holds
+// and subscribes to the successful resource allocation of. Installed or shared anew by appSession, such a rule
+// allocates resources for that session's media too, whose application function is told when they are (see
+// appSessionReportView), whether or not appSession subscribes. The caller holds PolicyMu.
+func allocationWatchedElsewhere(appSession *pcfContext.AppSessionData, pccRuleIDs []string) []string {
+	return slices.DeleteFunc(slices.Clone(pccRuleIDs), func(pccRuleID string) bool {
+		return !anotherHolder(appSession, pccRuleID, func(other *pcfContext.AppSessionData) bool {
+			_, subscribed := other.Events[models.AFEVENTPCF_SUCCESSFUL_RESOURCES_ALLOCATION]
+			return subscribed
+		})
+	})
+}
+
+// anotherHolder tells whether an application session of the SM policy other than appSession that holds the PCC
+// rule satisfies matches. The caller holds PolicyMu.
+func anotherHolder(appSession *pcfContext.AppSessionData, pccRuleID string,
+	matches func(*pcfContext.AppSessionData) bool,
+) bool {
 	for _, appSessionID := range appSession.SmPolicyData.AppSessionIds() {
 		val, ok := pcfContext.PCF_Self().AppSessionPool.Load(appSessionID)
 		if !ok {
@@ -3086,7 +3361,7 @@ func heldByAnotherSession(appSession *pcfContext.AppSessionData, pccRuleID strin
 		if !ok || other == appSession {
 			continue
 		}
-		if slices.Contains(slices.Collect(maps.Values(other.RelatedPccRuleIds)), pccRuleID) {
+		if slices.Contains(slices.Collect(maps.Values(other.RelatedPccRuleIds)), pccRuleID) && matches(other) {
 			return true
 		}
 	}
@@ -3246,13 +3521,15 @@ func checkEventsSubscription(evSubsc *models.EventsSubscReqData) *models.Problem
 // mergeEvSubscPatch is the events subscription an application session has after a modification: the stored one
 // when the modification does not name it, none when it is null, and otherwise the stored one with the events,
 // the notification URI and the usage threshold the modification gives. "events" is the complete list of events,
-// and the threshold goes with its event (TS 29.514, clause 4.2.3.2, NOTE 3). The other attributes are for
+// a given threshold completely replaces the stored one rather than being merged with it, and the threshold goes
+// with its event (TS 29.514, clause 4.2.3.2 and its NOTE 3). The other attributes are for
 // features the PCF does not support, and those of the modification are left out. The stored subscription is not
 // changed.
 func mergeEvSubscPatch(stored *models.AppSessionContextReqData, update models.AppSessionContextUpdateData) *models.EventsSubscReqData {
 	storedSubsc, _ := stored.GetEvSubscOk()
 	patch, given := update.GetEvSubscOk()
 	if !given {
+		dropUnsubscribedUsgThres(storedSubsc)
 		return storedSubsc
 	}
 	if patch == nil {
@@ -3271,12 +3548,18 @@ func mergeEvSubscPatch(stored *models.AppSessionContextReqData, update models.Ap
 	if usgThresRm, ok := patch.GetUsgThresOk(); ok {
 		merged.UsgThres = transferUsageThresholdRmToUsageThreshold(usgThresRm)
 	}
-	if !slices.ContainsFunc(merged.GetEvents(), func(subs models.AfEventSubscription) bool {
+	dropUnsubscribedUsgThres(merged)
+	return merged
+}
+
+// dropUnsubscribedUsgThres takes the usage threshold out of an events subscription without the usage report event:
+// the usage is monitored for the subscription to it, and not otherwise (TS 29.514, clause 4.2.6.4).
+func dropUnsubscribedUsgThres(evSubsc *models.EventsSubscReqData) {
+	if evSubsc != nil && !slices.ContainsFunc(evSubsc.GetEvents(), func(subs models.AfEventSubscription) bool {
 		return subs.GetEvent() == models.AFEVENTPCF_USAGE_REPORT
 	}) {
-		merged.UsgThres = nil
+		evSubsc.UsgThres = nil
 	}
-	return merged
 }
 
 // subscribeAfEvents makes the decision of smPolicy ask the SMF for what the events an application session
@@ -3333,6 +3616,27 @@ func subscribeAfEvents(smPolicy *pcfContext.UeSmPolicyData, events []models.AfEv
 		}
 	}
 	return eventSubs, changed
+}
+
+// queueSmfNotification queues the notification of a decision to the SMF (see QueueNotification), asking it for the
+// outcomes of the PCC rules ruleIDs. It returns the function that sends it, which the caller must call, once it has
+// released PolicyMu: the send is a blocking POST. The caller holds PolicyMu.
+func queueSmfNotification(smPolicy *pcfContext.UeSmPolicyData, notified *models.SmPolicyDecision, ruleIDs []string) (send func()) {
+	requestAllocationReports(notified, ruleIDs)
+	smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.GetPduSessionId())
+	notification := models.NewSmPolicyNotification()
+	notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
+	if notified != nil {
+		notification.SetSmPolicyDecision(*notified)
+	}
+	notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+	deliver := smPolicy.QueueNotification(ruleIDs)
+	return func() {
+		deliver(func() error {
+			logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+			return notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
+		})
+	}
 }
 
 // requestAllocationReports asks the SMF, in a decision about to be notified, to report when the resources of

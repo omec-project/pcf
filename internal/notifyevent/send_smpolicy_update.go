@@ -31,14 +31,15 @@ type SendSMpolicyUpdateNotifyEvent struct {
 	uri     string
 }
 
-// Handle processes the SM policy update notification event.
-func (e SendSMpolicyUpdateNotifyEvent) Handle() {
+// Handle processes the SM policy update notification event. It returns an error if the SMF is not known to have
+// the notification.
+func (e SendSMpolicyUpdateNotifyEvent) Handle() error {
 	logger.NotifyEventLog.Infoln("handle SendSMpolicyUpdateNotifyEvent")
 	if err := SendSMPolicyUpdateNotification(e.uri, e.request); err != nil {
-		logger.NotifyEventLog.Warnf("SM Policy Update Notification Failed: %s", err.Error())
-		return
+		return fmt.Errorf("SM Policy Update Notification failed: %w", err)
 	}
 	logger.NotifyEventLog.Debugln("SM Policy Update Notification Success")
+	return nil
 }
 
 // smPolicyUpdateNotificationPath is appended to the SMF's notification URI when it is not there
@@ -54,16 +55,24 @@ const smPolicyUpdateNotificationPath = "/update"
 
 // smPolicyUpdateNotificationURI is the callback of the notification URI an SMF supplied. The suffix
 // goes on the path: a URI with a query has its query after it.
+//
+// The path is worked on as the SMF escaped it. An escaped slash is part of a segment, such as a
+// resource identifier, and not a separator: decoded, ".../ref%2F" would lose its last character as
+// a trailing slash, and ".../ref%2Fupdate" would look as if it already ended in the suffix.
 func smPolicyUpdateNotificationURI(notificationURI string) (string, error) {
 	parsed, err := url.Parse(notificationURI)
 	if err != nil {
 		return "", fmt.Errorf("parsing the notification URI: %w", err)
 	}
-	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
-	parsed.RawPath = strings.TrimSuffix(parsed.RawPath, "/")
-	if !strings.HasSuffix(parsed.Path, smPolicyUpdateNotificationPath) {
-		parsed = parsed.JoinPath(smPolicyUpdateNotificationPath)
+	escaped := strings.TrimSuffix(parsed.EscapedPath(), "/")
+	if !strings.HasSuffix(escaped, smPolicyUpdateNotificationPath) {
+		escaped += smPolicyUpdateNotificationPath
 	}
+	path, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", fmt.Errorf("unescaping the notification URI path: %w", err)
+	}
+	parsed.Path, parsed.RawPath = path, escaped
 
 	return parsed.String(), nil
 }
@@ -80,10 +89,9 @@ var ErrNoAnswer = errors.New("the SMF did not answer")
 
 // SendSMPolicyUpdateNotification posts the notification and reports what happened.
 //
-// The event handler above discards the result, which is right for a caller that has nothing to do
-// with a failure. A caller that decides what to record next needs to know: a notification the SMF
-// never received must not be treated as delivered, or the sender's idea of what the SMF knows
-// drifts from the truth with nothing to correct it.
+// The caller decides what to record next from it: a notification the SMF never received must not be
+// treated as delivered, or the sender's idea of what the SMF knows drifts from the truth with nothing
+// to correct it.
 func SendSMPolicyUpdateNotification(uri string, request *models.SmPolicyNotification) error {
 	if uri == "" {
 		return errors.New("URI is empty")

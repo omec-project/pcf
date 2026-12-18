@@ -130,7 +130,7 @@ func TestFlowDescFromN5toN7(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"permit inbound 17 from any to any", "deny out ip from any to any", "",
-		"permit in ip from any", "permit in ip from any to", "permit in ip to any from any", "permit in ip from to any", "permit in ip from any to any permit in",
+		"permit in ip from any", "permit in ip from any to", "permit in ip to any from any", "permit in ip from to any", "permit in to from any to any", "permit in ip from any to any permit in",
 	} {
 		if n7, dir, err := flowDescFromN5toN7(bad); err == nil {
 			t.Errorf("%q: %q %v, want an error", bad, n7, dir)
