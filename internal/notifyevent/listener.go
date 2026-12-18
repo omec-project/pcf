@@ -19,8 +19,7 @@ func (nl NotifyListener) HandleEvent(eventName string, data any) error {
 	switch eventName {
 	case SendSMpolicyUpdateNotifyEventName:
 		if event, ok := data.(SendSMpolicyUpdateNotifyEvent); ok {
-			event.Handle()
-			return nil
+			return event.Handle()
 		}
 		return fmt.Errorf("invalid data type for %s event", eventName)
 	default:

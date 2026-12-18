@@ -67,12 +67,21 @@ func reportSession(t *testing.T, uri string, events ...models.AfEventPcf) (*pcfC
 	return smPolicy, appSession
 }
 
-// reportToSessions is what the SM policy update does with an SMF report: it takes what each session's
-// notification is built from under PolicyMu, and sends the notifications once it has released it.
+// reportToSessions is what the SM policy update does with an SMF report: it removes the failed rules and
+// takes what each session's notification is built from under PolicyMu, and sends the notifications once it
+// has released it.
 func reportToSessions(smPolicy *pcfContext.UeSmPolicyData, notification models.EventsNotification,
 	failRules []models.RuleReport,
 ) {
 	smPolicy.PolicyMu.Lock()
+	for _, id := range ruleIdsOf(failRules) {
+		if _, exists := smPolicy.PolicyDecision.GetPccRules()[id]; !exists {
+			continue // the same failure, reported again
+		}
+		if err := smPolicy.RemovePccRule(id, nil); err != nil {
+			panic(err)
+		}
+	}
 	reports := appSessionReports(smPolicy, ruleIdsOf(failRules), nil)
 	smPolicy.PolicyMu.Unlock()
 	sendSmPolicyRelatedAppSessionNotification(reports, notification, nil)
@@ -282,5 +291,42 @@ func TestSmfReportOfAFailedRuleIsNotLostToAStalledCallback(t *testing.T) {
 	if flows := got[0].GetFailedResourcAllocReports()[0].GetFlows(); len(flows) != 1 || flows[0].GetMedCompN() != 1 ||
 		!slices.Equal(flows[0].GetFNums(), []int32{2}) {
 		t.Errorf("flows %+v, want media component 1, flow 2", flows)
+	}
+}
+
+// The rule reports of an update are passed on whatever becomes of the rest of it. A UE resource request refused for
+// want of a guaranteed bit rate used to answer the SMF before them: the rule the SMF failed to install was removed,
+// but its session kept mapping its media to it, and was never told of the failure.
+func TestAFailedRuleIsReportedBesideARefusedUeRequest(t *testing.T) {
+	uri, received := afEventsReceiver(t)
+	smPolicy, appSession := reportSession(t, uri, models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION)
+	budget := 1.0
+	smPolicy.SeedRemainGbr(&budget, &budget)
+	reqQos := models.NewRequestedQos(1)
+	reqQos.SetGbrDl("2 Mbps")
+	reqQos.SetGbrUl("2 Mbps")
+	request := models.SmPolicyUpdateContextData{
+		RuleReports: []models.RuleReport{{PccRuleIds: []string{testRuleID}, RuleStatus: models.RULESTATUS_INACTIVE}},
+		RepPolicyCtrlReqTriggers: []models.PolicyControlRequestTrigger{
+			models.POLICYCONTROLREQUESTTRIGGER_RES_MO_RE,
+		},
+		UeInitResReq: &models.UeInitiatedResourceRequest{
+			RuleOp:       models.RULEOPERATION_CREATE_PCC_RULE,
+			ReqQos:       reqQos,
+			PackFiltInfo: []models.PacketFilterInfo{{PackFiltCont: new("permit out ip from any to any")}},
+		},
+	}
+
+	if _, problem := updateSmPolicyContextProcedure(request, smPolicyIDOf(smPolicy)); problem == nil {
+		t.Fatal("the request over the guaranteed bit rate budget was accepted")
+	}
+
+	if got := received(); len(got) != 1 || len(got[0].GetFailedResourcAllocReports()) != 1 {
+		t.Errorf("notifications %+v, want one failed resources allocation report", got)
+	}
+	smPolicy.PolicyMu.Lock()
+	defer smPolicy.PolicyMu.Unlock()
+	if len(appSession.PccRuleIdMapToCompId) != 0 || len(appSession.RelatedPccRuleIds) != 0 {
+		t.Errorf("the session still maps the failed rule: %v %v", appSession.PccRuleIdMapToCompId, appSession.RelatedPccRuleIds)
 	}
 }

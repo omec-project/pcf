@@ -135,6 +135,21 @@ type UeSmPolicyData struct {
 	// when the holder that suggested other values lets go of it. It is guarded by PolicyMu, restored
 	// by SnapshotForRollback and dropped with the QoS data by RemovePccRule.
 	baseArps map[string]models.Arp
+	// dynamicPccRules are the PCC rules the PCF made itself, for an application function or at the UE's
+	// request, by identifier: the others are the slice policy's, which these take precedence over. pccRuleOutcomes
+	// are the outcomes of PCC rules the SMF has yet to report, oldest first (see TrackPccRuleChanges). Both are
+	// guarded by PolicyMu, restored by SnapshotForRollback and dropped with the rule by RemovePccRule.
+	// refusedData is the data that PCC rules share of which the SMF refused a modification for some of them, and
+	// acceptedData the newest version of it the SMF accepted for one while the outcome for another is open (see
+	// settleRefusedData), guarded and restored alike. versions counts the versions recorded, which orders them.
+	dynamicPccRules map[string]bool
+	pccRuleOutcomes map[string][]*pccRuleOutcome
+	refusedData     map[sharedData]refusedData
+	acceptedData    map[sharedData]*pccRuleVersion
+	versions        uint64
+	// lastNotification is closed once the latest notification queued for the SMF is delivered or has failed, and
+	// nil before the first (see QueueNotification). It is guarded by PolicyMu.
+	lastNotification chan struct{}
 	// related to UDR Subscription Data
 	SmPolicyData *models.SmPolicyData // Svbscription Data
 	// related to Policy
@@ -158,7 +173,8 @@ type UeSmPolicyData struct {
 	//
 	//   - RemovePccRule, ArrangeExistEventSubscription and the GBR budget's operations --
 	//     IncreaseRemainGBR, DecreaseRemainGBR, ReplaceGbrDebit, DebitForAuthorizedQos and
-	//     RemainingGbrKbps -- BaseArp, SetBaseArp and SnapshotForRollback do NOT take PolicyMu;
+	//     RemainingGbrKbps -- BaseArp, SetBaseArp, SnapshotForRollback and the operations of
+	//     pcc_rule_version.go do NOT take PolicyMu;
 	//     their callers hold it. All of them are reached
 	//     from inside a handler's locked region, and a sync.RWMutex is not reentrant, so acquiring
 	//     it there would wedge the session for good.
@@ -181,7 +197,8 @@ type UeSmPolicyData struct {
 	//
 	// A lock held across the notification send would be worse than none of this: the dispatcher
 	// calls its handler synchronously, so the AF path's SM policy update is a blocking HTTP POST to
-	// the SMF. Every locked region below ends before its dispatch.
+	// the SMF. Every locked region below ends before its dispatch, after it has given the notification its
+	// place in the order they are delivered in: see QueueNotification.
 	PolicyMu       sync.RWMutex
 	PolicyContext  *models.SmPolicyContextData
 	PolicyDecision *models.SmPolicyDecision
@@ -452,6 +469,11 @@ func (policy *UeSmPolicyData) StorePolicyDecisionIfUntouched(basedOn, decision *
 	// No application session holds a rule of the new decision, and its QoS data may have other ARPs
 	// than those recorded for the old one, so none of them is a base to come back to (see baseArps).
 	policy.baseArps = nil
+	// Nor is any of its rules one the PCF made itself, or one with a version to go back to.
+	policy.dynamicPccRules = nil
+	policy.pccRuleOutcomes = nil
+	policy.refusedData = nil
+	policy.acceptedData = nil
 
 	return true
 }
@@ -493,6 +515,8 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 	}
 	// Out of the decision first, so that what it refers to is counted only among the rules that stay.
 	delete(decision.GetPccRules(), pccRuleId)
+	delete(policy.dynamicPccRules, pccRuleId)
+	delete(policy.pccRuleOutcomes, pccRuleId)
 	deleted := deletedSmPolicyDec != nil
 	if deleted {
 		if !deletedSmPolicyDec.HasPccRules() {
@@ -590,6 +614,8 @@ func (policy *UeSmPolicyData) RemovePccRule(pccRuleId string, deletedSmPolicyDec
 			deletedSmPolicyDec.GetUmDecs()[id] = nil
 		}
 	}
+	// The rule may have been the last one that kept shared data the SMF refused for the others.
+	policy.settleRefusedData()
 	return nil
 }
 
@@ -657,9 +683,12 @@ func (policy *UeSmPolicyData) CheckRelatedAfEvent(event models.AfEventPcf) (foun
 
 // BaselinePolicyCtrlReqTriggers are the policy control request triggers every SM policy is
 // created with (TS 29.512 clause 5.6.3.6), whether or not any application function subscribes to
-// an event. Some of them -- PLMN_CH, AC_TY_CH and QOS_NOTIF -- share a trigger with an AF event,
-// but the SMF reports them because the PCF asked for them at establishment, not because an AF
-// did, so withdrawing an AF subscription must not withdraw them.
+// an event. Some of them -- PLMN_CH, AC_TY_CH, QOS_NOTIF and SUCC_RES_ALLO -- share a trigger with
+// an AF event, but the SMF reports them because the PCF asked for them at establishment, not because
+// an AF did, so withdrawing an AF subscription must not withdraw them.
+//
+// With SUCC_RES_ALLO the SMF reports only the PCC rules a decision asks about (TS 29.512 clause
+// 4.2.6.5.5), which the PCF does for those it modifies: see TrackPccRuleChanges.
 var BaselinePolicyCtrlReqTriggers = []models.PolicyControlRequestTrigger{
 	models.POLICYCONTROLREQUESTTRIGGER_PLMN_CH,
 	models.POLICYCONTROLREQUESTTRIGGER_RES_MO_RE,
@@ -670,6 +699,7 @@ var BaselinePolicyCtrlReqTriggers = []models.PolicyControlRequestTrigger{
 	models.POLICYCONTROLREQUESTTRIGGER_SE_AMBR_CH,
 	models.POLICYCONTROLREQUESTTRIGGER_QOS_NOTIF,
 	models.POLICYCONTROLREQUESTTRIGGER_RAT_TY_CH,
+	models.POLICYCONTROLREQUESTTRIGGER_SUCC_RES_ALLO,
 }
 
 // Arrange Exist Event policy Sm policy about afevents and return if it changes or not and
@@ -918,17 +948,18 @@ func grantGuarantee(remain *float64, g SharedGuarantee) (float64, error) {
 		return 0, nil
 	}
 	want := max(g.Explicit, g.Implicit)
-	switch {
-	case remain == nil:
+	if remain == nil {
 		return want, nil
-	case want <= *remain:
+	}
+	available := availableKbps(*remain)
+	switch {
+	case want <= available:
 		*remain -= want
 		return want, nil
-	case g.Implicit > g.Explicit && *remain >= g.Explicit:
+	case g.Implicit > g.Explicit && available >= g.Explicit:
 		// an implicit guarantee is cut down to what is left, as DebitForAuthorizedQos cuts it
-		granted := *remain
-		*remain = 0
-		return granted, nil
+		*remain -= available
+		return available, nil
 	default:
 		return 0, fmt.Errorf("request BitRate exceed Dnn Aggregate BitRate of UE")
 	}
@@ -978,6 +1009,10 @@ func (policy *UeSmPolicyData) SnapshotForRollback() (restore func()) {
 	packFilts := maps.Clone(policy.PackFiltMapToPccRuleId)
 	debits := maps.Clone(policy.gbrDebits)
 	baseArps := maps.Clone(policy.baseArps)
+	dynamicRules := maps.Clone(policy.dynamicPccRules)
+	outcomes := maps.Clone(policy.pccRuleOutcomes)
+	refused := maps.Clone(policy.refusedData)
+	accepted := maps.Clone(policy.acceptedData)
 	restoreGbr := policy.snapshotRemainGbr()
 	packFiltGen, pccRuleGen, chargingGen := policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator
 	return func() {
@@ -988,6 +1023,10 @@ func (policy *UeSmPolicyData) SnapshotForRollback() (restore func()) {
 		policy.PackFiltMapToPccRuleId = maps.Clone(packFilts)
 		policy.gbrDebits = maps.Clone(debits)
 		policy.baseArps = maps.Clone(baseArps)
+		policy.dynamicPccRules = maps.Clone(dynamicRules)
+		policy.pccRuleOutcomes = maps.Clone(outcomes)
+		policy.refusedData = maps.Clone(refused)
+		policy.acceptedData = maps.Clone(accepted)
 		restoreGbr()
 		policy.PackFiltIdGenarator, policy.PccRuleIdGenarator, policy.ChargingIdGenarator = packFiltGen, pccRuleGen, chargingGen
 	}
@@ -1107,6 +1146,12 @@ func (policy *UeSmPolicyData) debitRequestedGbr(req *models.RequestedQos) (gbrDl
 	return
 }
 
+// availableKbps is what a budget has to grant: nothing when it is below zero, as a rule restored after the SMF
+// refused its modification can leave it (see restoreGbrDebit).
+func availableKbps(remain float64) float64 {
+	return max(remain, 0)
+}
+
 // Decrease remain Bit Rate
 func DecreaseRamainBitRate(remainBitRate *float64, reqBitRate string) error {
 	if reqBitRate != "" {
@@ -1115,7 +1160,7 @@ func DecreaseRamainBitRate(remainBitRate *float64, reqBitRate string) error {
 			return err
 		}
 		if remainBitRate != nil {
-			if *remainBitRate < bitRate {
+			if availableKbps(*remainBitRate) < bitRate {
 				return fmt.Errorf("request BitRate exceed Dnn Aggregate BitRate of UE")
 			}
 			*remainBitRate -= bitRate
@@ -1124,12 +1169,13 @@ func DecreaseRamainBitRate(remainBitRate *float64, reqBitRate string) error {
 	return nil
 }
 
-// Returns remin Bit rate string and decrease ir to zero
+// DecreaseRamainBitRateToZero takes what the budget has to grant and returns it. A budget below zero grants a
+// zero rate and stays as it is: what it is short of is still owed.
 func DecreaseRamainBitRateToZero(remainBitRate *float64) string {
 	if remainBitRate != nil {
-		bitRate := ConvertBitRateToString(*remainBitRate)
-		*remainBitRate = 0
-		return bitRate
+		granted := availableKbps(*remainBitRate)
+		*remainBitRate -= granted
+		return ConvertBitRateToString(granted)
 	}
 	return ""
 }

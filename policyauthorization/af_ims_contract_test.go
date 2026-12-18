@@ -322,13 +322,14 @@ func flowsOf(rule *models.PccRule) []string {
 }
 
 // mediaFlows are the flows of a media stream on port, and of its RTCP on port+1. The PCF states them as the
-// SMF wants them: "permit out" in both directions, with the UE's address as the source of the uplink.
+// SMF wants them: "permit out" from the remote end to the UE in both directions, the direction given apart (TS
+// 29.244, clause 5.2.1A.2A), so the uplink flow and the downlink one read the same.
 func mediaFlows(ip, port, rtcpPort string) []string {
 	out := []string{
 		"permit out 17 from any to " + ip + " " + port,
-		"permit out 17 from " + ip + " " + port + " to any",
+		"permit out 17 from any to " + ip + " " + port,
 		"permit out 17 from any to " + ip + " " + rtcpPort,
-		"permit out 17 from " + ip + " " + rtcpPort + " to any",
+		"permit out 17 from any to " + ip + " " + rtcpPort,
 	}
 	sort.Strings(out)
 	return out
@@ -945,7 +946,7 @@ func TestAfMediaWithMoreFlowsGetsARuleOfItsOwn(t *testing.T) {
 	env.remove(both)
 	env.smf.next(t)
 	s := snapshotOf(policy)
-	want := []string{"permit out 17 from " + callerIp + " 49180 to any", "permit out 17 from any to " + callerIp + " 49180"}
+	want := []string{"permit out 17 from any to " + callerIp + " 49180", "permit out 17 from any to " + callerIp + " 49180"}
 	assertRule(t, s, fiveQiVideo, want, 2048)
 	env.remove(rtpOnly)
 	if s := snapshotOf(policy); !s.empty() || s.ul != gbrBudget || s.dl != gbrBudget {
@@ -1502,7 +1503,7 @@ func TestAfReinviteChangingOneFlowKeepsTheRestOfTheMedia(t *testing.T) {
 	}
 	assertRule(t, s, fiveQiVoice, mediaFlows(callerIp, "49170", "49171"), voiceKbps)
 	want := []string{
-		"permit out 17 from " + callerIp + " 49181 to any", "permit out 17 from " + callerIp + " 49190 to any",
+		"permit out 17 from any to " + callerIp + " 49181", "permit out 17 from any to " + callerIp + " 49190",
 		"permit out 17 from any to " + callerIp + " 49181", "permit out 17 from any to " + callerIp + " 49190",
 	}
 	slices.Sort(want)

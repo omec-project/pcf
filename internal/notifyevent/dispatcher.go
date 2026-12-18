@@ -6,6 +6,7 @@
 package notifyevent
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -64,9 +65,6 @@ func (d *Dispatcher) Dispatch(eventName string, data any) error {
 
 var notifyDispatcher *Dispatcher
 
-// Notify URI doesn't have /update by default, so add it before sending the request
-const updateNotifyURI = "/update"
-
 func RegisterNotifyDispatcher() error {
 	notifyDispatcher = NewDispatcher()
 	if err := notifyDispatcher.Register(NotifyListener{}, SendSMpolicyUpdateNotifyEventName); err != nil {
@@ -82,27 +80,21 @@ func UnregisterNotifyDispatcher() {
 	notifyDispatcher = nil
 }
 
-func DispatchSendSMPolicyUpdateNotifyEvent(uri string, request *models.SmPolicyNotification) {
+// DispatchSendSMPolicyUpdateNotifyEvent sends the notification to the SMF and waits for the answer. It returns an
+// error, which is logged here, if the SMF is not known to have the notification.
+func DispatchSendSMPolicyUpdateNotifyEvent(uri string, request *models.SmPolicyNotification) error {
 	if uri == "" {
 		logger.NotifyEventLog.Errorf("DispatchSendSMPolicyUpdateNotifyEvent: empty uri")
-		return
-	}
-	if uri[len(uri)-1] == '/' {
-		uri = uri[:len(uri)-1]
-	}
-	if len(uri) < len(updateNotifyURI) || uri[len(uri)-len(updateNotifyURI):] != updateNotifyURI {
-		uri = fmt.Sprintf("%s%s", uri, updateNotifyURI)
+		return errors.New("empty uri")
 	}
 	logger.NotifyEventLog.Debugf("DispatchSendSMPolicyUpdateNotifyEvent uri [%s]", uri)
 	if notifyDispatcher == nil {
 		logger.NotifyEventLog.Errorf("notifyDispatcher is nil")
-		return
+		return errors.New("notifyDispatcher is nil")
 	}
-	err := notifyDispatcher.Dispatch(SendSMpolicyUpdateNotifyEventName, SendSMpolicyUpdateNotifyEvent{
+	// Dispatch logs what it returns.
+	return notifyDispatcher.Dispatch(SendSMpolicyUpdateNotifyEventName, SendSMpolicyUpdateNotifyEvent{
 		uri:     uri,
 		request: request,
 	})
-	if err != nil {
-		logger.NotifyEventLog.Errorln(err)
-	}
 }

@@ -116,7 +116,7 @@ func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testi
 		{FlowDescription: new("permit in ip from 10.0.0.1 to any")},
 	}
 
-	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 9, flowInfos, 0, pendingMedia{})
+	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 9, flowInfos, firstPrecedence(smPolicy), pendingMedia{})
 	if problemDetails != nil {
 		t.Fatalf("unexpected problem details: %+v", problemDetails)
 	}
@@ -172,7 +172,7 @@ func TestHandleCombinedMediaSubComponentsSharesOnlyARuleWithTheSameFlows(t *test
 			[]models.MediaSubComponent{{FNum: 1, FStatus: models.FLOWSTATUS_ENABLED.Ptr()}},
 			9,
 			flowInfos,
-			0,
+			firstPrecedence(smPolicy),
 			pendingMedia{},
 		)
 		if problemDetails != nil {
@@ -201,48 +201,6 @@ func TestHandleCombinedMediaSubComponentsSharesOnlyARuleWithTheSameFlows(t *test
 	}
 	if len(more.GetFlowInfos()) != 2 || len(existingRule.GetFlowInfos()) != 1 {
 		t.Errorf("flows: new rule %d, existing rule %d; want 2 and 1", len(more.GetFlowInfos()), len(existingRule.GetFlowInfos()))
-	}
-}
-
-func TestGetMaxPccRuleIdNum(t *testing.T) {
-	tests := []struct {
-		name     string
-		pccRules map[string]*models.PccRule
-		want     int32
-	}{
-		{
-			name: "prefers highest full numeric id",
-			pccRules: map[string]*models.PccRule{
-				"0":     {},
-				"12":    {},
-				"1-foo": {},
-			},
-			want: 12,
-		},
-		{
-			name: "accepts legacy prefixed ids",
-			pccRules: map[string]*models.PccRule{
-				"PccRuleId-0": {},
-				"PccRuleId-9": {},
-			},
-			want: 9,
-		},
-		{
-			name: "falls back when no numeric ids found",
-			pccRules: map[string]*models.PccRule{
-				"rule-a": {},
-				"rule-b": {},
-			},
-			want: 2,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := getMaxPccRuleIdNum(tc.pccRules); got != tc.want {
-				t.Fatalf("getMaxPccRuleIdNum() = %d, want %d", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -305,7 +263,7 @@ func TestHandleCombinedMediaSubComponentsAuthorisesGbr5QIAboveFour(t *testing.T)
 		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
 	}
 
-	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 66, flowInfos, 0, pendingMedia{})
+	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 66, flowInfos, firstPrecedence(smPolicy), pendingMedia{})
 	if problemDetails != nil {
 		t.Fatalf("unexpected problem details: %+v", problemDetails)
 	}

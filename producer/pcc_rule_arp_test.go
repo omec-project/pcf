@@ -105,6 +105,11 @@ func suggestingPreemption() models.MediaComponent {
 	return *medComp
 }
 
+// firstPrecedence gives a media rule of smPolicy the first precedence there is for it.
+func firstPrecedence(smPolicy *pcfContext.UeSmPolicyData) func() (int32, error) {
+	return func() (int32, error) { return allocatePrecedence(smPolicy, 0) }
+}
+
 // postAppSession creates an application session on arpSession's UE address with the media
 // component and the features the AF asks for, and returns the ARP of the PCC rule it installed.
 func postAppSession(t *testing.T, smPolicy *pcfContext.UeSmPolicyData, medComp models.MediaComponent, suppFeat string) models.Arp {
@@ -253,7 +258,7 @@ func TestCombinedMediaSubComponentsArp(t *testing.T) {
 			medComp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
 			medComp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
 			subs := []models.MediaSubComponent{rtpFlow(1, "5000", "")}
-			rule, problem := handleCombinedMediaSubComponents(smPolicy, medComp, subs, 1, flowInfosOf(t, subs), 0,
+			rule, problem := handleCombinedMediaSubComponents(smPolicy, medComp, subs, 1, flowInfosOf(t, subs), firstPrecedence(smPolicy),
 				pendingMedia{suppFeat: tc.suppFeat})
 			if problem != nil {
 				t.Fatalf("unexpected problem details: %+v", problem)

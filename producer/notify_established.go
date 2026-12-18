@@ -315,8 +315,9 @@ func mergeSliceDerived(stored, recomputed *models.SmPolicyDecision) models.SmPol
 // session that was not reached.
 //
 // This is where the poll-driven trigger differs from the application function path, which stores
-// and dispatches fire-and-forget. An application function whose notification is lost can post its
-// app-session again; nothing re-posts a configuration change.
+// before it sends. There, the rules the SMF did not get go out with the session's next decision
+// (see QueueNotification), and the application function can post its app-session again; nothing
+// re-posts a configuration change.
 func dispatchPaced(pending []pendingNotification) {
 	rate := defaultPolicyNotificationRate
 	if factory.PcfConfig.Configuration != nil && factory.PcfConfig.Configuration.PolicyNotificationRate > 0 {
@@ -334,7 +335,16 @@ func dispatchPaced(pending []pendingNotification) {
 		// queue, and what was true when it was queued need not still be true. An application
 		// function that claims the session meanwhile installs its PCC rules into the very decision
 		// this notification carries a replacement for, and the SMF would be told to drop them.
-		if p.smPolicy.HasAppSessions() || p.smPolicy.PolicyDecisionPointer() != p.basedOn {
+		//
+		// Queued in the same hold of the lock, so that a notification of an application function that claims
+		// the session from here on comes after this one.
+		var deliver func(send func() error)
+		p.smPolicy.PolicyMu.Lock()
+		if p.smPolicy.PolicyDecision == p.basedOn && !p.smPolicy.HasAppSessions() {
+			deliver = p.smPolicy.QueueNotification(nil)
+		}
+		p.smPolicy.PolicyMu.Unlock()
+		if deliver == nil {
 			logger.SMpolicyLog.Infof("session %s changed while it was queued; leaving it to the next policy change",
 				p.smPolicyID)
 			skipped++
@@ -342,8 +352,14 @@ func dispatchPaced(pending []pendingNotification) {
 		}
 
 		notification := p.notification
-		sent := time.Now()
-		if err := sendNotification(p.notifyURI, &notification); err != nil {
+		var sent time.Time
+		var err error
+		deliver(func() error {
+			sent = time.Now()
+			err = sendNotification(p.notifyURI, &notification)
+			return err
+		})
+		if err != nil {
 			failed++
 			logger.SMpolicyLog.Warnf("session %s was not told about the policy change: %v",
 				p.smPolicyID, err)
