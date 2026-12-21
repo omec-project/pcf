@@ -21,9 +21,10 @@ import (
 )
 
 // An edit to one rule of a slice reaches an established session as a change to that rule alone: the
-// others arrive under the keys, and referring to the data, the session already has. The policy is
-// built, the session recomputed and the notification sent as in production.
-func TestARuleAddedToASliceChangesNoOtherRuleOfAnEstablishedSession(t *testing.T) {
+// others arrive under the keys, and referring to the data, the session already has. A rule dropped is
+// withdrawn under the key it was given. The policy is built, the session recomputed and the
+// notification sent as in production.
+func TestARuleEditedInASliceChangesNoOtherRuleOfAnEstablishedSession(t *testing.T) {
 	received := make(chan models.SmPolicyDecision, 1)
 	smf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var notification models.SmPolicyNotification
@@ -135,6 +136,47 @@ func TestARuleAddedToASliceChangesNoOtherRuleOfAnEstablishedSession(t *testing.T
 	for id, was := range before.GetTraffContDecs() {
 		if is := after.GetTraffContDecs()[id]; !reflect.DeepEqual(was, is) {
 			t.Errorf("traffic-control data %s changed with the rule added:\nwas %+v\n is %+v", id, was, is)
+		}
+	}
+
+	dropped := notifiedOf(rule("added", 5, "permit out udp from 10.0.0.3 53 to assigned"), web)
+	for key, was := range after.GetPccRules() {
+		is, sent := dropped.GetPccRules()[key]
+		if !sent {
+			t.Errorf("rule %s is absent from the notification of the rule dropped", key)
+		}
+		if was.GetPrecedence() != voice.GetPrecedence() {
+			if !reflect.DeepEqual(was, is) {
+				t.Errorf("rule %s changed with the rule dropped:\nwas %+v\n is %+v", key, was, is)
+			}
+			continue
+		}
+		qos, qosSent := dropped.GetQosDecs()[was.GetRefQosData()[0]]
+		tc, tcSent := dropped.GetTraffContDecs()[was.GetRefTcData()[0]]
+		if is != nil || !qosSent || qos != nil || !tcSent || tc != nil {
+			t.Errorf("the dropped rule %s is sent as %+v, QoS data %+v (sent %t), traffic-control data %+v (sent %t), want each NULL",
+				key, is, qos, qosSent, tc, tcSent)
+		}
+	}
+
+	// As when a first rule is configured on a slice that had only the default one: it is left in force.
+	everything := rule("default", 255, "permit out ip from any to assigned")
+	var id string
+	withDefault := notifiedOf(everything)
+	for key, r := range withDefault.GetPccRules() {
+		if r != nil {
+			id = key
+		}
+	}
+	// Nor does a rule added later get its number, which would be a change to the default rule, and to
+	// withdraw that rule would then be to withdraw the default one.
+	for i, rules := range [][]nfConfigApi.PccRule{{voice}, {voice, web}, {voice}} {
+		sent := notifiedOf(rules...)
+		if is, was := sent.GetPccRules()[id], withDefault.GetPccRules()[id]; id == "" || !reflect.DeepEqual(is, was) {
+			t.Errorf("edit %d: the default rule %q is sent as %+v, want it as it was, %+v", i, id, is, was)
+		}
+		if is, was := sent.GetQosDecs()[id], withDefault.GetQosDecs()[id]; !reflect.DeepEqual(is, was) {
+			t.Errorf("edit %d: the default rule's QoS data is sent as %+v, want it as it was, %+v", i, is, was)
 		}
 	}
 }

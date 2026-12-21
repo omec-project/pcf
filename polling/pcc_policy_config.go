@@ -75,6 +75,7 @@ func updatePccPolicy(policyControlConfig []nfConfigApi.PolicyControl) {
 	}
 	sliceNumbersInUse = make(map[SnssaiKey]map[sliceEntry]int64, len(numbers))
 	for slice, given := range numbers {
+		given.holdDefaultRules()
 		sliceNumbersInUse[slice] = given.current
 	}
 	logger.PollConfigLog.Debugf("new PCC Policies: %+v", pccPolicies)
@@ -153,12 +154,16 @@ func makePccPolicy(numbers *sliceNumbers, snssai models.Snssai, pccRules []nfCon
 
 func hasDefaultQosFlow(flows []models.FlowInformation) bool {
 	for _, flow := range flows {
-		desc := strings.TrimSpace(flow.GetFlowDescription())
-		if strings.HasSuffix(desc, "any to assigned") {
+		if isDefaultFlow(flow.GetFlowDescription()) {
 			return true
 		}
 	}
 	return false
+}
+
+// isDefaultFlow reports whether a flow of this description makes its rule carry the default flow.
+func isDefaultFlow(description string) bool {
+	return strings.HasSuffix(strings.TrimSpace(description), "any to assigned")
 }
 
 // warnIfGuaranteedRateIsUnenforceable reports a guaranteed rate configured against a standardised

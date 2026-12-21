@@ -302,3 +302,30 @@ func TestASliceThatLeavesTheConfigurationReleasesItsNumbers(t *testing.T) {
 		t.Errorf("rule b has %+v, want 1 and flow 65, as at start", got)
 	}
 }
+
+// A rule that carried the default flow keeps its numbers after it is dropped, since established sessions
+// keep it: no rule or flow added gets them, and it has them again if it is configured again.
+func TestADroppedDefaultRuleKeepsItsNumbers(t *testing.T) {
+	startUnnumbered(t)
+	def := configured("default", 200, "permit out ip from any to assigned")
+	updatePccPolicy([]nfConfigApi.PolicyControl{sliceConfig(1, def)})
+	was := numbersOf(t, 1)[200]
+	for _, rules := range [][]nfConfigApi.PccRule{
+		{configured("a", 10, flowWeb)},
+		{configured("a", 10, flowWeb), configured("b", 20, flowDNS)},
+		{configured("b", 20, flowDNS)},
+	} {
+		updatePccPolicy([]nfConfigApi.PolicyControl{sliceConfig(1, rules...)})
+		for precedence, is := range numbersOf(t, 1) {
+			for _, flows := range is.flows {
+				if is.rule == was.rule || slices.Contains(flows, "65") {
+					t.Errorf("the rule of precedence %d has a number of the dropped default rule: %+v", precedence, is)
+				}
+			}
+		}
+	}
+	updatePccPolicy([]nfConfigApi.PolicyControl{sliceConfig(1, def)})
+	if is := numbersOf(t, 1)[200]; !reflect.DeepEqual(is, was) {
+		t.Errorf("the default rule configured again has %+v, want %+v as before", is, was)
+	}
+}

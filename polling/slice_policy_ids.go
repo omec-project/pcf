@@ -70,6 +70,22 @@ func (n *sliceNumbers) forFlow(name, description string, direction models.FlowDi
 	return number
 }
 
+// holdDefaultRules keeps the numbers of a rule that carried the default flow and has left the
+// configuration. Established sessions keep that rule in force, so its numbers go to no other rule or flow,
+// and it has them again if it is configured again.
+func (n *sliceNumbers) holdDefaultRules() {
+	for entry := range n.previous {
+		if _, configured := n.current[sliceEntry{rule: entry.rule}]; configured || !isDefaultFlow(entry.description) {
+			continue
+		}
+		for held, number := range n.previous {
+			if held.rule == entry.rule {
+				n.current[held] = number
+			}
+		}
+	}
+}
+
 // number returns the number entry has, or for a new entry the lowest free one from first to last.
 func (n *sliceNumbers) number(entry sliceEntry, first, last int64) (int64, bool) {
 	if number, ok := n.current[entry]; ok {

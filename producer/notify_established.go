@@ -237,6 +237,7 @@ func recomputeChangedSessions() []pendingNotification {
 			merged := mergeSliceDerived(smPolicy.PolicyDecision, recomputed)
 			unchanged := reflect.DeepEqual(*smPolicy.PolicyDecision, merged)
 			basedOn := smPolicy.PolicyDecision
+			var notified models.SmPolicyDecision
 			if !unchanged {
 				// Cloned here and not in the merge, so an unchanged session — which is most of
 				// them on any one configuration edit — costs a comparison and nothing else.
@@ -253,6 +254,16 @@ func recomputeChangedSessions() []pendingNotification {
 				// never goes away, and a notification storm once per configuration change is a
 				// worse failure than the sharing it fixes.
 				merged = pcfContext.CloneSmPolicyDecisionContainers(merged)
+
+				// What the SMF is sent withdraws what the slice policy dropped: a notification
+				// is incremental, and the SMF removes an entry of a decision's maps only when it
+				// is NULL (TS 29.512, clause 4.2.6.1). A rule dropped from the slice policy was
+				// otherwise left in force at the SMF. The NULLs go in a copy of their own: the
+				// merged decision is what is stored once the SMF has answered, and the next
+				// comparison is against it. Read from the stored decision under this lock, as the
+				// comparison above is.
+				notified = pcfContext.CloneSmPolicyDecisionContainers(merged)
+				withRemovals(&notified, droppedFromSlicePolicy(basedOn, &notified))
 			}
 			smPolicy.PolicyMu.RUnlock()
 
@@ -276,7 +287,7 @@ func recomputeChangedSessions() []pendingNotification {
 				notification: models.SmPolicyNotification{
 					ResourceUri: new(util.GetResourceUri(
 						models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
-					SmPolicyDecision: &decision,
+					SmPolicyDecision: &notified,
 				},
 			})
 		}
@@ -286,9 +297,73 @@ func recomputeChangedSessions() []pendingNotification {
 	return pending
 }
 
+// droppedFromSlicePolicy is what a recompute of the slice policy withdraws from the stored decision:
+// the PCC rules the recomputed decision no longer has, and the QoS, traffic-control and charging data
+// that only those rules referred to.
+//
+// Rules and data keep their identifiers for as long as they are configured, so a key the recomputed
+// decision lacks is a rule that was dropped. Its data is withdrawn with it unless a rule that stays
+// referred to it as well (TS 29.512 clause 4.2.6.1).
+//
+// A dropped rule that carries the default flow is not among them: mergeSliceDerived keeps it in the
+// recomputed decision. The caller holds the session's policy lock.
+func droppedFromSlicePolicy(stored, recomputed *models.SmPolicyDecision) *models.SmPolicyDecision {
+	dropped := models.NewSmPolicyDecisionWithDefaults()
+	stays := func(id string) bool {
+		_, kept := recomputed.GetPccRules()[id]
+		return kept
+	}
+	keptQos, keptTc, keptChg := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for id, rule := range stored.GetPccRules() {
+		if rule == nil || !stays(id) {
+			continue
+		}
+		for _, ref := range rule.GetRefQosData() {
+			keptQos[ref] = true
+		}
+		for _, ref := range rule.GetRefTcData() {
+			keptTc[ref] = true
+		}
+		for _, ref := range rule.GetRefChgData() {
+			keptChg[ref] = true
+		}
+	}
+	pccRules := map[string]*models.PccRule{}
+	qosDecs := map[string]*models.QosData{}
+	traffContDecs := map[string]*models.TrafficControlData{}
+	chgDecs := map[string]*models.ChargingData{}
+	for id, rule := range stored.GetPccRules() {
+		if rule == nil || stays(id) {
+			continue
+		}
+		pccRules[id] = rule
+		for _, ref := range rule.GetRefQosData() {
+			if qos := stored.GetQosDecs()[ref]; qos != nil && !keptQos[ref] {
+				qosDecs[ref] = qos
+			}
+		}
+		for _, ref := range rule.GetRefTcData() {
+			if tc := stored.GetTraffContDecs()[ref]; tc != nil && !keptTc[ref] {
+				traffContDecs[ref] = tc
+			}
+		}
+		for _, ref := range rule.GetRefChgData() {
+			if chg := stored.GetChgDecs()[ref]; chg != nil && !keptChg[ref] {
+				chgDecs[ref] = chg
+			}
+		}
+	}
+	dropped.SetPccRules(pccRules)
+	dropped.SetQosDecs(qosDecs)
+	dropped.SetTraffContDecs(traffContDecs)
+	dropped.SetChgDecs(chgDecs)
+	return dropped
+}
+
 // mergeSliceDerived returns the stored decision with only the slice-policy-derived fields taken
 // from the recomputed one. See recomputeChangedSessions for why it copies rather than enumerates.
 func mergeSliceDerived(stored, recomputed *models.SmPolicyDecision) models.SmPolicyDecision {
+	keepDefaultFlowRule(stored, recomputed)
 	merged := *stored
 	merged.SessRules, _ = recomputed.GetSessRulesOk()
 	merged.SetPccRules(recomputed.GetPccRules())
@@ -302,6 +377,43 @@ func mergeSliceDerived(stored, recomputed *models.SmPolicyDecision) models.SmPol
 	// Only those five. Everything else is carried over from the stored decision by reference, so
 	// what this returns is not safe to publish as it stands — see the clone at the call site.
 	return merged
+}
+
+// keepDefaultFlowRule keeps in the recomputed decision the stored rule that carries the default flow when
+// the slice policy no longer has it, with the data it refers to. Its QoS rule is the UE's default QoS rule,
+// and a UE releases the PDU session when that is deleted (TS 24.501 clause 6.3.2.4, semantic errors in QoS
+// operations, case 4), so the rule stays in force and the decision has to say so. For the same reason QoS
+// data that has the default flow keeps it when the policy has that data without. The recomputed decision
+// is a copy of the slice policy made for this session.
+func keepDefaultFlowRule(stored, recomputed *models.SmPolicyDecision) {
+	for id, rule := range stored.GetPccRules() {
+		for _, ref := range rule.GetRefQosData() {
+			if !stored.GetQosDecs()[ref].GetDefQosFlowIndication() {
+				continue
+			}
+			if _, configured := recomputed.GetPccRules()[id]; !configured {
+				recomputed.SetPccRules(withStored(recomputed.GetPccRules(), stored.GetPccRules(), id))
+				recomputed.SetQosDecs(withStored(recomputed.GetQosDecs(), stored.GetQosDecs(), rule.GetRefQosData()...))
+				recomputed.SetTraffContDecs(withStored(recomputed.GetTraffContDecs(), stored.GetTraffContDecs(), rule.GetRefTcData()...))
+				recomputed.SetChgDecs(withStored(recomputed.GetChgDecs(), stored.GetChgDecs(), rule.GetRefChgData()...))
+			} else if qos := recomputed.GetQosDecs()[ref]; qos != nil {
+				qos.SetDefQosFlowIndication(true)
+			}
+		}
+	}
+}
+
+// withStored adds to decs the stored entries of ids that it does not have.
+func withStored[T any](decs, stored map[string]*T, ids ...string) map[string]*T {
+	for _, id := range ids {
+		if entry := stored[id]; entry != nil && decs[id] == nil {
+			if decs == nil {
+				decs = make(map[string]*T)
+			}
+			decs[id] = entry
+		}
+	}
+	return decs
 }
 
 // dispatchPaced sends the notifications within the configured rate bound, and records each
