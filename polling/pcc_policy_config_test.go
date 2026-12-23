@@ -11,7 +11,6 @@ package polling
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,7 +19,6 @@ import (
 	"github.com/omec-project/openapi/v2/nfConfigApi"
 	"github.com/omec-project/pcf/logger"
 	"github.com/omec-project/pcf/util"
-	"github.com/omec-project/util/idgenerator"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -104,7 +102,7 @@ func TestUpdatePolicyControl_CreatesPolicies(t *testing.T) {
 		pccPolicies = originalPccPolicies
 	}()
 	pccPolicies = make(map[SnssaiKey]*PccPolicy)
-	createPccPolicies = func(idGenerator *idgenerator.IDGenerator, pc nfConfigApi.PolicyControl) {
+	createPccPolicies = func(_ map[SnssaiKey]*sliceNumbers, pc nfConfigApi.PolicyControl) {
 		snssai := models.Snssai{Sst: 1, Sd: new("abc123")}
 		pccPolicies[SnssaiToKey(snssai)] = &PccPolicy{}
 	}
@@ -178,18 +176,17 @@ func TestCreatePccPolicies_OnePolicyControlElement(t *testing.T) {
 					},
 				},
 			}
-			idGenerator := idgenerator.NewGenerator(1, math.MaxInt64)
-			createPccPolicies(idGenerator, input)
+			createPccPolicies(map[SnssaiKey]*sliceNumbers{}, input)
 
 			snssai := models.Snssai{Sst: 1, Sd: new("112233")}
 			flowInformation := models.NewFlowInformation()
 			flowInformation.SetFlowDescription("permit out ip from any to any")
-			flowInformation.SetPackFiltId("2")
+			flowInformation.SetPackFiltId("65")
 			flowInformation.SetFlowDirection(models.FLOWDIRECTIONRM_BIDIRECTIONAL)
 			pccRule := models.NewPccRule("1")
 			pccRule.SetPrecedence(255)
 			pccRule.SetRefQosData([]string{"1"})
-			pccRule.SetRefTcData([]string{"2"})
+			pccRule.SetRefTcData([]string{"65"})
 			pccRule.SetFlowInfos([]models.FlowInformation{*flowInformation})
 			arp := models.NewArpWithDefaults()
 			arp.SetPriorityLevel(5)
@@ -200,14 +197,14 @@ func TestCreatePccPolicies_OnePolicyControlElement(t *testing.T) {
 			qosData.SetMaxbrUl("500Mbps")
 			qosData.SetMaxbrDl("1Gbps")
 			qosData.SetArp(*arp)
-			trafficControlData := models.NewTrafficControlData("2")
+			trafficControlData := models.NewTrafficControlData("65")
 			trafficControlData.SetFlowStatus(models.FLOWSTATUS_ENABLED)
 
 			expectedPccPolicies := map[SnssaiKey]*PccPolicy{
 				SnssaiToKey(snssai): {
-					PccRules:      map[string]*models.PccRule{testPccRuleId1: pccRule},
+					PccRules:      map[string]*models.PccRule{"1": pccRule},
 					QosDecs:       map[string]*models.QosData{"1": qosData},
-					TraffContDecs: map[string]*models.TrafficControlData{"2": trafficControlData},
+					TraffContDecs: map[string]*models.TrafficControlData{"65": trafficControlData},
 				},
 			}
 
@@ -219,11 +216,7 @@ func TestCreatePccPolicies_OnePolicyControlElement(t *testing.T) {
 }
 
 func TestCreatePccPolicies_MultiplePolicyControlElement(t *testing.T) {
-	originalPccPolicies := pccPolicies
-	defer func() {
-		pccPolicies = originalPccPolicies
-	}()
-	pccPolicies = make(map[SnssaiKey]*PccPolicy)
+	startUnnumbered(t)
 
 	input := []nfConfigApi.PolicyControl{
 		{
@@ -294,17 +287,17 @@ func TestCreatePccPolicies_MultiplePolicyControlElement(t *testing.T) {
 
 	flowInfoA1 := models.NewFlowInformation()
 	flowInfoA1.SetFlowDescription("flow-A1")
-	flowInfoA1.SetPackFiltId("2")
+	flowInfoA1.SetPackFiltId("65")
 	flowInfoA1.SetFlowDirection(models.FLOWDIRECTIONRM_UPLINK)
 	flowInfoAssigned := models.NewFlowInformation()
 	flowInfoAssigned.SetFlowDescription("permit out ip from any to assigned")
-	flowInfoAssigned.SetPackFiltId("3")
+	flowInfoAssigned.SetPackFiltId("66")
 	flowInfoAssigned.SetFlowDirection(models.FLOWDIRECTIONRM_DOWNLINK)
 
 	pccRule55 := models.NewPccRule("1")
 	pccRule55.SetPrecedence(10)
 	pccRule55.SetRefQosData([]string{"1"})
-	pccRule55.SetRefTcData([]string{"2", "3"})
+	pccRule55.SetRefTcData([]string{"65", "66"})
 	pccRule55.SetFlowInfos([]models.FlowInformation{*flowInfoA1, *flowInfoAssigned})
 
 	arp1 := models.NewArpWithDefaults()
@@ -318,43 +311,43 @@ func TestCreatePccPolicies_MultiplePolicyControlElement(t *testing.T) {
 	qosData1.SetMaxbrDl("300Mbps")
 	qosData1.SetArp(*arp1)
 
-	tcData2 := models.NewTrafficControlData("2")
+	tcData2 := models.NewTrafficControlData("65")
 	tcData2.SetFlowStatus(models.FLOWSTATUS_ENABLED)
-	tcData3 := models.NewTrafficControlData("3")
+	tcData3 := models.NewTrafficControlData("66")
 	tcData3.SetFlowStatus(models.FLOWSTATUS_DISABLED)
 
 	flowInfoB1 := models.NewFlowInformation()
 	flowInfoB1.SetFlowDescription("flow-B1")
-	flowInfoB1.SetPackFiltId("5")
+	flowInfoB1.SetPackFiltId("65")
 	flowInfoB1.SetFlowDirection(models.FLOWDIRECTIONRM_BIDIRECTIONAL)
 
-	pccRule2 := models.NewPccRule("4")
+	pccRule2 := models.NewPccRule("1")
 	pccRule2.SetPrecedence(20)
-	pccRule2.SetRefQosData([]string{"4"})
-	pccRule2.SetRefTcData([]string{"5"})
+	pccRule2.SetRefQosData([]string{"1"})
+	pccRule2.SetRefTcData([]string{"65"})
 	pccRule2.SetFlowInfos([]models.FlowInformation{*flowInfoB1})
 
-	arp4 := models.NewArpWithDefaults()
-	arp4.SetPriorityLevel(3)
-	arp4.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
-	arp4.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
-	qosData4 := models.NewQosData("4")
-	qosData4.SetVar5qi(7)
-	qosData4.SetArp(*arp4)
+	arpB := models.NewArpWithDefaults()
+	arpB.SetPriorityLevel(3)
+	arpB.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
+	arpB.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	qosDataB := models.NewQosData("1")
+	qosDataB.SetVar5qi(7)
+	qosDataB.SetArp(*arpB)
 
-	tcData5 := models.NewTrafficControlData("5")
-	tcData5.SetFlowStatus(models.FLOWSTATUS_ENABLED_DOWNLINK)
+	tcDataB := models.NewTrafficControlData("65")
+	tcDataB.SetFlowStatus(models.FLOWSTATUS_ENABLED_DOWNLINK)
 
 	expectedPccPolicies := map[SnssaiKey]*PccPolicy{
 		SnssaiToKey(snssai1): {
-			PccRules:      map[string]*models.PccRule{"rule55": pccRule55},
+			PccRules:      map[string]*models.PccRule{"1": pccRule55},
 			QosDecs:       map[string]*models.QosData{"1": qosData1},
-			TraffContDecs: map[string]*models.TrafficControlData{"2": tcData2, "3": tcData3},
+			TraffContDecs: map[string]*models.TrafficControlData{"65": tcData2, "66": tcData3},
 		},
 		SnssaiToKey(snssai2): {
-			PccRules:      map[string]*models.PccRule{"rule2": pccRule2},
-			QosDecs:       map[string]*models.QosData{"4": qosData4},
-			TraffContDecs: map[string]*models.TrafficControlData{"5": tcData5},
+			PccRules:      map[string]*models.PccRule{"1": pccRule2},
+			QosDecs:       map[string]*models.QosData{"1": qosDataB},
+			TraffContDecs: map[string]*models.TrafficControlData{"65": tcDataB},
 		},
 	}
 
@@ -464,7 +457,7 @@ func buildPolicyForRule(t *testing.T, ruleID string, qos nfConfigApi.PccQos) *Pc
 
 	snssai := models.Snssai{Sst: 1, Sd: new("010203")}
 
-	return makePccPolicy(idgenerator.NewGenerator(1, math.MaxInt64), snssai, []nfConfigApi.PccRule{{
+	return makePccPolicy(newSliceNumbers(nil), snssai, []nfConfigApi.PccRule{{
 		RuleId:     ruleID,
 		Precedence: 10,
 		Qos:        qos,
@@ -539,7 +532,7 @@ func TestAGuaranteedRateAgainstADynamicallyAssigned5QIIsNotWarnedAbout(t *testin
 func TestTheWarningNamesASliceWithNoSdBySstAlone(t *testing.T) {
 	logs := captureWarnings(t)
 
-	makePccPolicy(idgenerator.NewGenerator(1, math.MaxInt64), models.Snssai{Sst: 2},
+	makePccPolicy(newSliceNumbers(nil), models.Snssai{Sst: 2},
 		[]nfConfigApi.PccRule{{RuleId: "rule1", Precedence: 10, Qos: nonGbrRuleQos(9, "10 Mbps", "")}})
 
 	entries := logs.FilterMessageSnippet("Non-GBR resource type").All()
@@ -570,7 +563,7 @@ func ruleWithChargingData(ruleID string, chg *nfConfigApi.ChargingData) nfConfig
 }
 
 func buildPolicyForRules(rules ...nfConfigApi.PccRule) *PccPolicy {
-	return makePccPolicy(idgenerator.NewGenerator(1, math.MaxInt64), models.Snssai{Sst: 1, Sd: new("010203")}, rules)
+	return makePccPolicy(newSliceNumbers(nil), models.Snssai{Sst: 1, Sd: new("010203")}, rules)
 }
 
 // TS 29.512 Table 5.6.2.4-1 and 5.6.2.6-1: chgDecs holds the charging data keyed by chgId, and a
@@ -585,7 +578,7 @@ func TestARuleWithChargingDataReferencesItsChargingDecision(t *testing.T) {
 
 	policy := buildPolicyForRules(ruleWithChargingData(testPccRuleId1, chg))
 
-	rule := policy.PccRules[testPccRuleId1]
+	rule := policy.PccRules["1"]
 	if rule == nil {
 		t.Fatal("no PCC rule was built")
 		return
@@ -612,7 +605,7 @@ func TestARuleWithChargingDataReferencesItsChargingDecision(t *testing.T) {
 func TestARuleWithoutChargingDataReferencesNone(t *testing.T) {
 	policy := buildPolicyForRules(ruleWithChargingData(testPccRuleId1, nil))
 
-	if rule := policy.PccRules[testPccRuleId1]; rule == nil || rule.HasRefChgData() {
+	if rule := policy.PccRules["1"]; rule == nil || rule.HasRefChgData() {
 		t.Errorf("rule = %+v, want it built with no charging reference", rule)
 	}
 	if policy.ChgDecs != nil {
@@ -635,14 +628,14 @@ func TestChargingAttributesLeftUnsetStayAbsent(t *testing.T) {
 		ruleWithChargingData("rule-b", offlineFalse),
 	)
 
-	a := policy.ChgDecs[policy.PccRules["rule-a"].GetRefChgData()[0]]
+	a := policy.ChgDecs[policy.PccRules["1"].GetRefChgData()[0]]
 	if a.GetRatingGroup() != 10 {
 		t.Errorf("rating group = %d, want 10", a.GetRatingGroup())
 	}
 	if a.HasOnline() || a.HasOffline() || a.HasServiceId() || a.HasMeteringMethod() {
 		t.Errorf("charging data = %+v, want only the rating group set", a)
 	}
-	b := policy.ChgDecs[policy.PccRules["rule-b"].GetRefChgData()[0]]
+	b := policy.ChgDecs[policy.PccRules["2"].GetRefChgData()[0]]
 	if offline, ok := b.GetOfflineOk(); !ok || *offline {
 		t.Errorf("offline = %v (set %t), want it set to false", offline, ok)
 	}
@@ -683,7 +676,7 @@ func TestChargingDataThatCannotBeServedIsLeftOut(t *testing.T) {
 
 			policy := buildPolicyForRules(ruleWithChargingData("rule9", chg))
 
-			if rule := policy.PccRules["rule9"]; rule == nil || rule.HasRefChgData() {
+			if rule := policy.PccRules["1"]; rule == nil || rule.HasRefChgData() {
 				t.Errorf("rule = %+v, want it installed without a charging reference", rule)
 			}
 			if policy.ChgDecs != nil {
