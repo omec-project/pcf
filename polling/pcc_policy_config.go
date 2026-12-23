@@ -7,7 +7,6 @@ package polling
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,15 +15,18 @@ import (
 	"github.com/omec-project/openapi/v2/nfConfigApi"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/logger"
-	"github.com/omec-project/util/idgenerator"
 )
 
 var (
 	pccPolicies map[SnssaiKey]*PccPolicy
-	configLock  sync.RWMutex
+	// sliceNumbersInUse holds the number each slice's rules and flows have in pccPolicies, so that the
+	// next update leaves them as they are.
+	sliceNumbersInUse map[SnssaiKey]map[sliceEntry]int64
+	configLock        sync.RWMutex
 )
 
 type PccPolicy struct {
+	// PccRules is keyed by pccRuleId (TS 29.512 clause 4.2.6.2.1), not by the configured name.
 	PccRules      map[string]*models.PccRule
 	QosDecs       map[string]*models.QosData
 	TraffContDecs map[string]*models.TrafficControlData
@@ -63,17 +65,24 @@ func updatePccPolicy(policyControlConfig []nfConfigApi.PolicyControl) {
 	if len(policyControlConfig) == 0 {
 		logger.PollConfigLog.Warnln("received empty Policy Control config. Clearing PCC Policy data")
 		pccPolicies = make(map[SnssaiKey]*PccPolicy, 0)
+		sliceNumbersInUse = nil
 		return
 	}
-	idGenerator := idgenerator.NewGenerator(1, math.MaxInt64)
+	numbers := make(map[SnssaiKey]*sliceNumbers)
 	pccPolicies = make(map[SnssaiKey]*PccPolicy)
 	for _, pc := range policyControlConfig {
-		createPccPolicies(idGenerator, pc)
+		createPccPolicies(numbers, pc)
+	}
+	sliceNumbersInUse = make(map[SnssaiKey]map[sliceEntry]int64, len(numbers))
+	for slice, given := range numbers {
+		sliceNumbersInUse[slice] = given.current
 	}
 	logger.PollConfigLog.Debugf("new PCC Policies: %+v", pccPolicies)
 }
 
-var createPccPolicies = func(idGenerator *idgenerator.IDGenerator, policyControlConfig nfConfigApi.PolicyControl) {
+// createPccPolicies builds the policy of one slice of the configuration. numbers holds the numbering of
+// each slice this update has come to.
+var createPccPolicies = func(numbers map[SnssaiKey]*sliceNumbers, policyControlConfig nfConfigApi.PolicyControl) {
 	if len(policyControlConfig.PccRules) == 0 {
 		logger.PollConfigLog.Warnln("no PCC rules provided in PolicyControl config")
 		return
@@ -84,24 +93,32 @@ var createPccPolicies = func(idGenerator *idgenerator.IDGenerator, policyControl
 	if sd, ok := policyControlConfig.Snssai.GetSdOk(); ok {
 		snssai.SetSd(*sd)
 	}
-	pccPolicy := makePccPolicy(idGenerator, snssai, policyControlConfig.PccRules)
-	pccPolicies[SnssaiToKey(snssai)] = pccPolicy
+	slice := SnssaiToKey(snssai)
+	if numbers[slice] == nil {
+		numbers[slice] = newSliceNumbers(sliceNumbersInUse[slice])
+	}
+	pccPolicies[slice] = makePccPolicy(numbers[slice], snssai, policyControlConfig.PccRules)
 }
 
-func makePccPolicy(idGenerator *idgenerator.IDGenerator, snssai models.Snssai, pccRules []nfConfigApi.PccRule) (pccPolicy *PccPolicy) {
+func makePccPolicy(numbers *sliceNumbers, snssai models.Snssai, pccRules []nfConfigApi.PccRule) (pccPolicy *PccPolicy) {
 	pccPolicy = &PccPolicy{
 		TraffContDecs: make(map[string]*models.TrafficControlData),
 		QosDecs:       make(map[string]*models.QosData),
 		PccRules:      make(map[string]*models.PccRule),
 	}
 	for _, pccrule := range pccRules {
-		id, err := idGenerator.Allocate()
-		if err != nil {
-			logger.PollConfigLog.Errorf("idGenerator allocation failed: %v", err)
+		id, ok := numbers.forRule(pccrule.GetRuleId())
+		if !ok {
+			logger.PollConfigLog.Errorf(
+				"PCC rule %q in slice %s is left out: no number up to %d is free for it, and the SMF takes the number for the QFI",
+				pccrule.GetRuleId(), describeSnssai(snssai), maxRuleNumber)
 			continue
 		}
 
-		flowInfos, traffContDecs := makeFlowInfosAndTrafficContDesc(idGenerator, pccrule.Flows)
+		// The rule is known by its number from here on, in this PCF's log and the SMF's.
+		logger.PollConfigLog.Infof("PCC rule %q in slice %s has the pccRuleId %d", pccrule.GetRuleId(), describeSnssai(snssai), id)
+
+		flowInfos, traffContDecs := makeFlowInfosAndTrafficContDesc(numbers, pccrule)
 		refTcData := make([]string, 0, len(traffContDecs))
 		for _, tcData := range traffContDecs {
 			refTcData = append(refTcData, tcData.GetTcId())
@@ -129,7 +146,7 @@ func makePccPolicy(idGenerator *idgenerator.IDGenerator, snssai models.Snssai, p
 			pccPolicy.ChgDecs[chg.GetChgId()] = chg
 			rule.SetRefChgData([]string{chg.GetChgId()})
 		}
-		pccPolicy.PccRules[pccrule.GetRuleId()] = rule
+		pccPolicy.PccRules[rule.GetPccRuleId()] = rule
 	}
 	return pccPolicy
 }
@@ -270,17 +287,19 @@ func makeChargingData(id int64, snssai models.Snssai, pccRule nfConfigApi.PccRul
 	return chg
 }
 
-func makeFlowInfosAndTrafficContDesc(idGenerator *idgenerator.IDGenerator, pccFlows []nfConfigApi.PccFlow) ([]models.FlowInformation, []models.TrafficControlData) {
+func makeFlowInfosAndTrafficContDesc(numbers *sliceNumbers, pccRule nfConfigApi.PccRule) ([]models.FlowInformation, []models.TrafficControlData) {
+	pccFlows := pccRule.GetFlows()
 	parsedFlows := make([]models.FlowInformation, 0, len(pccFlows))
 	parsedTrafficControl := make([]models.TrafficControlData, 0, len(pccFlows))
 
-	for _, pccFlow := range pccFlows {
-		id, err := idGenerator.Allocate()
-		if err != nil {
-			logger.PollConfigLog.Errorf("idGenerator allocation failed: %v", err)
-			continue
-		}
+	// equalFlows counts the flows so far of each description and direction.
+	type descriptionAndDirection struct {
+		description string
+		direction   models.FlowDirectionRm
+	}
+	equalFlows := make(map[descriptionAndDirection]int)
 
+	for _, pccFlow := range pccFlows {
 		var direction models.FlowDirectionRm
 		switch pccFlow.GetDirection() {
 		case nfConfigApi.DIRECTION_DOWNLINK:
@@ -294,6 +313,10 @@ func makeFlowInfosAndTrafficContDesc(idGenerator *idgenerator.IDGenerator, pccFl
 		default:
 			direction = models.FLOWDIRECTIONRM_UNSPECIFIED
 		}
+
+		same := descriptionAndDirection{pccFlow.GetDescription(), direction}
+		equalFlows[same]++
+		id := numbers.forFlow(pccRule.GetRuleId(), same.description, same.direction, equalFlows[same])
 
 		flow := models.NewFlowInformation()
 		flow.SetPackFiltId(strconv.FormatInt(id, 10))

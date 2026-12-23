@@ -494,7 +494,7 @@ func TestHandlePolledPolicyControl_ExpectPccConfigToBeUpdated(t *testing.T) {
 			expectedPccPolicies: map[SnssaiKey]*PccPolicy{
 				{Sst: 2}: {
 					PccRules: map[string]*models.PccRule{
-						testRuleId1: {
+						"1": {
 							PccRuleId:  "1",
 							RefQosData: []string{"1"},
 							FlowInfos:  make([]models.FlowInformation, 0),
@@ -523,7 +523,7 @@ func TestHandlePolledPolicyControl_ExpectPccConfigToBeUpdated(t *testing.T) {
 			expectedPccPolicies: map[SnssaiKey]*PccPolicy{
 				{Sst: 1}: {
 					PccRules: map[string]*models.PccRule{
-						"id2": {
+						"1": {
 							PccRuleId:  "1",
 							RefQosData: []string{"1"},
 							FlowInfos:  make([]models.FlowInformation, 0),
@@ -544,6 +544,7 @@ func TestHandlePolledPolicyControl_ExpectPccConfigToBeUpdated(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			startUnnumbered(t)
 			pccPolicies = tc.initialPccPolicies
 			pollingChan := make(chan consumer.NfProfileDynamicConfig, 1)
 			poller := nfConfigPoller{
@@ -583,9 +584,7 @@ func TestHandlePolledPolicyControl_ExpectPccConfigToBeUpdated(t *testing.T) {
 // both its own meaning), and a field this PCF does not know, at any level, must not fail the poll:
 // a WebConsole newer than the PCF would otherwise stop it seeing any configuration at all.
 func TestThePollDecodesChargingDataAndIgnoresUnknownFields(t *testing.T) {
-	originalPccPolicies := pccPolicies
-	pccPolicies = make(map[SnssaiKey]*PccPolicy)
-	t.Cleanup(func() { pccPolicies = originalPccPolicies })
+	startUnnumbered(t)
 	body := `[{
 		"plmnId": {"mcc": "001", "mnc": "01"},
 		"snssai": {"sst": 1, "sd": "010203"},
@@ -624,7 +623,7 @@ func TestThePollDecodesChargingDataAndIgnoresUnknownFields(t *testing.T) {
 		t.Fatal("no PCC policy installed for the slice")
 		return
 	}
-	rule := policy.PccRules["rule1"]
+	rule := policy.PccRules["1"]
 	if rule == nil || len(rule.GetRefChgData()) != 1 {
 		t.Fatalf("rule = %+v, want it to reference its charging data", rule)
 		return
@@ -644,9 +643,7 @@ func TestThePollDecodesChargingDataAndIgnoresUnknownFields(t *testing.T) {
 // An edit to a rule's charging data alone is a policy change: the cache is rebuilt and established
 // sessions are told, as for any other change to the rule.
 func TestAChargingOnlyEditRebuildsThePolicyAndTellsEstablishedSessions(t *testing.T) {
-	originalPccPolicies := pccPolicies
-	pccPolicies = make(map[SnssaiKey]*PccPolicy)
-	t.Cleanup(func() { pccPolicies = originalPccPolicies })
+	startUnnumbered(t)
 	var notified atomic.Int32
 	originalHook := OnPolicyControlChanged
 	OnPolicyControlChanged = func() { notified.Add(1) }
@@ -678,7 +675,7 @@ func TestAChargingOnlyEditRebuildsThePolicyAndTellsEstablishedSessions(t *testin
 		t.Fatal("the policy was not rebuilt")
 		return
 	}
-	chg := policy.ChgDecs[policy.PccRules[testRuleId1].GetRefChgData()[0]]
+	chg := policy.ChgDecs[policy.PccRules["1"].GetRefChgData()[0]]
 	if chg.GetRatingGroup() != 11 {
 		t.Errorf("rating group = %d, want the edited 11", chg.GetRatingGroup())
 	}

@@ -294,8 +294,8 @@ func mergeSliceDerived(stored, recomputed *models.SmPolicyDecision) models.SmPol
 	merged.SetPccRules(recomputed.GetPccRules())
 	merged.QosDecs, _ = recomputed.GetQosDecsOk()
 	merged.TraffContDecs, _ = recomputed.GetTraffContDecsOk()
-	// The PCC rules reference their charging data by an id taken from the rule's position in the
-	// configuration, so an edit to a rule's charging data alone leaves the PCC rules as they were.
+	// The PCC rules reference their charging data by an id the rule keeps for as long as it is
+	// configured, so an edit to a rule's charging data alone leaves the PCC rules as they were.
 	// Without this, such an edit would never reach an established session.
 	merged.SetChgDecs(recomputed.GetChgDecs())
 
